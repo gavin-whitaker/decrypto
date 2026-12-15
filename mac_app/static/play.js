@@ -1,6 +1,7 @@
 let ws = null;
 let state = null;
 let playerId = localStorage.getItem("decrypto_player_id") || "";
+let playerToken = localStorage.getItem("decrypto_player_token") || "";
 let playerName = localStorage.getItem("decrypto_player_name") || "";
 let activeHistoryTeam = 0;
 let activeNotesTab = "team";
@@ -8,6 +9,8 @@ let draftHints = ["", "", ""];
 let lastHintRound = -1;
 let notesDebounce = null;
 let tiebreakDrafts = {};
+
+const MAX_CLUE_LENGTH = 40;
 
 const QUICK_CHATS = [
   "Lock it in! 🔒",
@@ -28,6 +31,17 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+function normWord(s) {
+  return String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function clearCredentials() {
+  localStorage.removeItem("decrypto_player_id");
+  localStorage.removeItem("decrypto_player_token");
+  playerId = "";
+  playerToken = "";
+}
+
 function showError(msg) {
   const box = document.getElementById("errorBox");
   box.textContent = msg;
@@ -43,7 +57,11 @@ async function joinGame(name) {
   const res = await fetch("/api/join", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, player_id: playerId || null }),
+    body: JSON.stringify({
+      name,
+      player_id: playerId || null,
+      token: playerToken || null,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -51,8 +69,10 @@ async function joinGame(name) {
     return;
   }
   playerId = data.player_id;
+  playerToken = data.token;
   playerName = name;
   localStorage.setItem("decrypto_player_id", playerId);
+  localStorage.setItem("decrypto_player_token", playerToken);
   localStorage.setItem("decrypto_player_name", playerName);
   state = data.state;
   connectWS();
@@ -60,12 +80,14 @@ async function joinGame(name) {
 }
 
 function connectWS() {
-  if (!playerId) return;
+  if (!playerId || !playerToken) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(`${proto}//${location.host}/ws/player/${playerId}`);
+  ws = new WebSocket(
+    `${proto}//${location.host}/ws/player/${encodeURIComponent(playerId)}?token=${encodeURIComponent(playerToken)}`
+  );
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === "error") {
@@ -76,8 +98,7 @@ function connectWS() {
       hideError();
       state = msg.data;
       if (!state.registered) {
-        localStorage.removeItem("decrypto_player_id");
-        playerId = "";
+        clearCredentials();
         ws.close();
         renderJoin();
         return;
@@ -85,8 +106,14 @@ function connectWS() {
       render();
     }
   };
-  ws.onclose = () => {
-    if (playerId) setTimeout(connectWS, 1500);
+  ws.onclose = (ev) => {
+    if (ev.code === 1008 || ev.code === 4404) {
+      clearCredentials();
+      state = null;
+      renderJoin();
+      return;
+    }
+    if (playerId && playerToken) setTimeout(connectWS, 1500);
   };
 }
 
@@ -98,12 +125,15 @@ function send(payload) {
 
 function renderJoin() {
   document.getElementById("app").innerHTML = `
-    <div class="card" style="margin-top:28px;text-align:center">
-      <img src="/static/logo.png" class="brand-logo-lg" alt="Decrypto">
-      <h1 class="title" style="margin-bottom:6px">Decrypto Party</h1>
-      <p class="muted" style="margin-top:0">Enter your name to join the room.</p>
-      <input type="text" id="joinNameInput" placeholder="Your nickname" maxlength="24" value="${escapeHtml(playerName)}" style="margin-bottom:12px;text-align:center">
-      <button class="btn btn-block" onclick="submitJoin()">Join Game</button>
+    <div class="card connect-card" style="margin-top:28px;text-align:center">
+      <img src="/static/logo.png" class="brand-logo-lg" alt="CIPHER DROP">
+      <div class="label-caps" style="color:var(--lime);margin-bottom:8px">▸ Agent link</div>
+      <h1 class="title" style="margin-bottom:6px;font-size:clamp(28px,8vw,40px);letter-spacing:1px">
+        <span style="color:var(--mag);text-shadow:0 0 18px rgba(255,60,172,.8)">CIPHER//</span><span style="color:var(--cyan);text-shadow:var(--text-glow-cyan)">DROP</span>
+      </h1>
+      <p class="muted" style="margin-top:0;text-transform:none;letter-spacing:0.4px">Enter your handle to join the room.</p>
+      <input class="fld" type="text" id="joinNameInput" placeholder="Handle" maxlength="24" value="${escapeHtml(playerName)}" style="margin-bottom:12px;text-align:center">
+      <button class="btn btn-block" onclick="submitJoin()">Connect</button>
     </div>
   `;
   document.getElementById("joinNameInput").addEventListener("keydown", (e) => {
@@ -121,7 +151,7 @@ function submitJoin() {
 }
 
 function render() {
-  if (!playerId || !state || !state.registered) {
+  if (!playerId || !playerToken || !state || !state.registered) {
     renderJoin();
     return;
   }
@@ -140,18 +170,17 @@ function renderLobby() {
     : `<span class="badge badge-amber">Waiting for host to assign your team...</span>`;
 
   document.getElementById("app").innerHTML = `
-    <div class="card" style="margin-top:16px">
-      <div class="row between">
-        <h1 class="title">Lobby</h1>
-        <span class="badge badge-blue">${escapeHtml(p.name)}</span>
-      </div>
+    <div class="card" style="margin-top:12px;text-align:center">
+      <div class="label-caps">Standing by</div>
+      <h3 style="color:var(--cyan);margin:8px 0">${escapeHtml(p.name)}</h3>
       <div style="margin:12px 0">${teamText}</div>
-      <p class="muted">The host assigns teams and starts the game from the laptop.</p>
-      <div style="margin-top:12px">
+      <div class="progress-track" style="margin:14px 0"><div class="progress-fill"></div></div>
+      <p class="muted" style="text-transform:none;letter-spacing:0.4px">Host assigns teams (2–4 players each) and starts from the laptop.</p>
+      <div style="margin-top:12px;text-align:left">
         ${state.teams.map((t) => `
           <div class="player-row team-accent-${t.id}">
             <div class="row"><span class="team-dot"></span><strong>${escapeHtml(t.name)}</strong></div>
-            <span class="muted">${t.players.map(m => escapeHtml(m.name)).join(", ") || "Empty"}</span>
+            <span class="muted" style="text-transform:none;letter-spacing:0">${t.players.map((m) => escapeHtml(m.name)).join(", ") || "Empty"}</span>
           </div>
         `).join("")}
       </div>
@@ -186,26 +215,46 @@ function renderPersonalBanner() {
   return `<div class="result-banner ${tone} result-pulse">${escapeHtml(personal.text)}</div>`;
 }
 
+function renderPausedBanner() {
+  const stalled = state.waiting_for_players || [];
+  if (!stalled.length || state.phase !== "voting") return "";
+  const parts = stalled.map((s) => {
+    const who = (s.missing_players && s.missing_players.length)
+      ? s.missing_players.join(", ")
+      : s.team_name;
+    return `${escapeHtml(who)}`;
+  });
+  return `<div class="card" style="border-color:var(--amber);background:rgba(255,176,32,.1);text-align:center">
+    <span class="badge badge-amber">Paused</span>
+    <div class="muted" style="margin-top:6px;text-transform:none">Waiting for ${parts.join(", ")} to reconnect...</div>
+  </div>`;
+}
+
 function renderSealedEncryptorCard(myTeam) {
   const hints = myTeam.my_hints || [];
   const progress = (state.vote_progress || []).map((v) => {
     const label = v.is_own_team ? "Your team" : escapeHtml(v.guessing_team_name);
-    const status = v.locked
-      ? `<span class="badge badge-green">Locked</span>`
-      : `<span class="badge badge-amber">${v.agreed_count}/${v.required_count} agreed</span>`;
+    let status = "";
+    if (v.locked) {
+      status = `<span class="badge badge-green">Locked</span>`;
+    } else if (typeof v.agreed_count === "number" && typeof v.required_count === "number") {
+      status = `<span class="badge badge-amber">${v.agreed_count}/${v.required_count} agreed</span>`;
+    } else {
+      status = `<span class="badge badge-amber">Deciding...</span>`;
+    }
     return `<div class="row between" style="margin-top:6px"><span class="muted">${label}</span>${status}</div>`;
   }).join("");
 
   return `
     <div class="card sealed-card">
       <div class="row between">
-        <h3 class="card-title" style="margin:0">Message Delivered</h3>
+        <h3 class="card-title" style="margin:0;color:var(--mag)">Message Delivered</h3>
         <span class="badge badge-amber">Stay Silent</span>
       </div>
-      <p class="muted">You gave the message. Wait while everyone locks in their guesses.</p>
-      <div class="muted" style="margin-bottom:6px">Your clues</div>
-      <div>${hints.map((h) => `<span class="chip">${escapeHtml(h)}</span>`).join("") || `<span class="muted">—</span>`}</div>
-      ${progress ? `<div style="margin-top:12px">${progress}</div>` : `<div class="muted" style="margin-top:12px">Waiting for voting to begin...</div>`}
+      <p class="muted" style="text-transform:none;letter-spacing:0.4px">You gave the message. Wait while everyone locks in.</p>
+      <div class="label-caps" style="margin:10px 0 6px">Your clues</div>
+      <div>${hints.map((h, i) => `<div class="chip"><span>${escapeHtml(h)}</span><span class="muted" style="margin-left:auto;text-transform:none">${i + 1}</span></div>`).join("") || `<span class="muted">—</span>`}</div>
+      ${progress ? `<div style="margin-top:12px">${progress}</div>` : `<div class="progress-track" style="margin-top:12px"><div class="progress-fill"></div></div>`}
     </div>
   `;
 }
@@ -215,7 +264,7 @@ function renderWaitingForCodeGiver() {
   return `
     <div class="card">
       <h3 class="card-title">Waiting for the code giver</h3>
-      <p class="muted" style="margin-bottom:0">
+      <p class="muted" style="margin-bottom:0;text-transform:none">
         ${escapeHtml(active.name || "Another team")}'s encryptor
         ${active.encryptor_name ? `(${escapeHtml(active.encryptor_name)})` : ""}
         is writing clues.
@@ -232,20 +281,59 @@ function canEnterHints(p, myTeam) {
   return true;
 }
 
+function clueWarnings(myTeam) {
+  const warnings = [];
+  const keywords = new Set((myTeam.words || []).map(normWord));
+  const used = new Set(myTeam.used_clues || []);
+  const seen = new Set();
+  for (let i = 0; i < 3; i++) {
+    const n = normWord(draftHints[i]);
+    if (!n) continue;
+    if (keywords.has(n)) {
+      warnings.push(`Clue ${i + 1} matches one of your team's secret keywords.`);
+    }
+    if (used.has(n)) {
+      warnings.push(`Clue ${i + 1} was already used in an earlier round.`);
+    }
+    if (seen.has(n)) {
+      warnings.push(`Clue ${i + 1} duplicates another clue in this set.`);
+    }
+    seen.add(n);
+  }
+  return warnings;
+}
+
+function updateHintDraft(idx, val) {
+  draftHints[idx] = val;
+  const counter = document.getElementById(`hintCount${idx}`);
+  if (counter) counter.textContent = `${val.trim().length}/${MAX_CLUE_LENGTH}`;
+  const warnBox = document.getElementById("clueWarnBox");
+  if (warnBox && state && state.my_team) {
+    const warns = clueWarnings(state.my_team);
+    warnBox.innerHTML = warns.length
+      ? warns.map((w) => `<div class="muted" style="color:var(--amber);text-transform:none">⚠ ${escapeHtml(w)}</div>`).join("")
+      : "";
+  }
+}
+
 function renderRevealCard() {
   const reveal = state.reveal;
   if (!reveal) return `<div class="card"><div class="muted">Waiting for host to continue...</div></div>`;
+
+  const ownBadge = reveal.own_guess
+    ? (reveal.own_guess.no_attempt
+      ? `<span class="badge badge-amber">No Attempt (Disconnected)</span>`
+      : `<span class="badge ${reveal.own_guess.correct ? "badge-green" : "badge-red"}">${reveal.own_guess.correct ? "Decrypted!" : "Miscommunication"}</span>`)
+    : "";
 
   const own = reveal.own_guess
     ? `
       <div class="guess-block">
         <div class="row between">
           <strong>${escapeHtml(reveal.own_guess.guessing_team_name)} (Decrypt)</strong>
-          <span class="badge ${reveal.own_guess.correct ? "badge-green" : "badge-red"}">
-            ${reveal.own_guess.correct ? "Decrypted!" : "Miscommunication"}
-          </span>
+          ${ownBadge}
         </div>
-        ${renderDigitRow(reveal.own_guess.guess_digits, reveal.own_guess.digit_matches)}
+        ${reveal.own_guess.no_attempt ? `<div class="muted" style="margin-top:6px;text-transform:none">No penalty token awarded.</div>` : renderDigitRow(reveal.own_guess.guess_digits, reveal.own_guess.digit_matches)}
       </div>`
     : "";
 
@@ -253,13 +341,13 @@ function renderRevealCard() {
     <div class="guess-block">
       <div class="row between">
         <strong>${escapeHtml(g.guessing_team_name)} (Intercept)</strong>
-        <span class="badge ${g.correct ? "badge-green" : "badge-red"}">
-          ${g.correct ? "Intercepted!" : "Missed"}
+        <span class="badge ${g.no_attempt ? "badge-amber" : (g.correct ? "badge-green" : "badge-red")}">
+          ${g.no_attempt ? "No Attempt" : (g.correct ? "Intercepted!" : "Missed")}
         </span>
       </div>
-      ${renderDigitRow(g.guess_digits, g.digit_matches)}
+      ${g.no_attempt ? "" : renderDigitRow(g.guess_digits, g.digit_matches)}
     </div>
-  `).join("") || `<div class="muted">No intercept attempts this turn.</div>`;
+  `).join("") || `<div class="muted" style="text-transform:none">No intercept attempts this turn.</div>`;
 
   return `
     <div class="card" style="border-color:var(--green)">
@@ -268,17 +356,17 @@ function renderRevealCard() {
         <span class="badge badge-green">${(reveal.code || "").split("").join("-")}</span>
       </div>
       ${renderDigitRow(reveal.code_digits)}
-      <div class="muted" style="margin:10px 0">${(reveal.hints || []).map(escapeHtml).join(" · ")}</div>
+      <div class="muted" style="margin:10px 0;text-transform:none">${(reveal.hints || []).map(escapeHtml).join(" · ")}</div>
       ${own}
-      <div style="margin-top:10px"><div class="muted" style="margin-bottom:6px">Other teams</div>${intercepts}</div>
-      <div class="muted" style="margin-top:14px;text-align:center">Waiting for host to continue...</div>
+      <div style="margin-top:10px"><div class="label-caps" style="margin-bottom:6px">Other team</div>${intercepts}</div>
+      <div class="muted" style="margin-top:14px;text-align:center;text-transform:none">Waiting for host to continue...</div>
     </div>
   `;
 }
 
 function renderVoteCards() {
   if (!state.my_votes.length) {
-    return `<div class="card"><div class="muted">Waiting for other teams to lock in...</div></div>`;
+    return `<div class="card"><div class="muted" style="text-transform:none">Waiting for the active team to finish guessing...</div></div>`;
   }
   return state.my_votes.map((v) => {
     const targetTeam = state.teams.find((t) => t.id === v.target_team_id);
@@ -286,7 +374,7 @@ function renderVoteCards() {
     const slotsHtml = [0, 1, 2].map((slot) => `
       <div class="dial-slot">
         <div class="row between">
-          <span class="muted">Clue ${slot + 1}: <strong style="color:#fff">${escapeHtml(hints[slot] || "")}</strong></span>
+          <span class="muted" style="text-transform:none">Clue ${slot + 1}: <strong style="color:#fff">${escapeHtml(hints[slot] || "")}</strong></span>
           <span class="badge badge-blue">${v.draft[slot] || "?"}</span>
         </div>
         <div class="dial-digits">
@@ -304,26 +392,28 @@ function renderVoteCards() {
     const statusLine = v.locked
       ? `<span class="badge badge-green">Locked In!</span>`
       : `<span class="badge badge-amber">${v.agreed_by.length}/${v.required_count} agreed</span>
-         <span class="muted">${v.agreed_by.length ? escapeHtml(v.agreed_by.join(", ")) : "Moving any dial resets votes"}</span>`;
+         <span class="muted" style="text-transform:none">${v.agreed_by.length ? escapeHtml(v.agreed_by.join(", ")) : "Moving any dial resets votes"}</span>`;
 
     const actionBtn = v.can_vote
-      ? `<button class="btn btn-block ${v.i_agreed ? "btn-secondary" : "btn-green"}"
+      ? `<button class="btn btn-block ${v.i_agreed ? "btn-secondary" : (v.is_own_team ? "" : "mag fill")}"
+          style="margin-top:auto"
           onclick="send({action:'toggle_agree', target_team_id:${v.target_team_id}})">
-          ${v.i_agreed ? "Undo Agree (Waiting on team)" : "Agree & Lock In"}
+          ${v.i_agreed ? "Undo Agree" : (v.is_own_team ? "Agree & Lock In" : "Lock Intercept")}
         </button>`
-      : (!v.locked ? `<div class="muted">Encryptor sits out own team's vote.</div>` : "");
+      : (!v.locked ? `<div class="muted" style="text-transform:none">Encryptor sits out own team's vote.</div>` : "");
 
     return `
-      <div class="card" style="border-color:${v.locked ? "var(--green)" : "var(--accent)"}">
+      <div class="card" style="border-color:${v.locked ? "var(--lime)" : (v.is_own_team ? "rgba(34,230,255,.45)" : "rgba(255,60,172,.45)")};display:flex;flex-direction:column">
         <div class="row between" style="margin-bottom:10px">
-          <h3 class="card-title" style="margin:0">
-            ${v.is_own_team ? "Decrypt Your Team" : `Intercept ${escapeHtml(v.target_team_name)}`}
+          <h3 class="card-title" style="margin:0;color:${v.is_own_team ? "var(--cyan)" : "var(--mag)"}">
+            ${v.is_own_team ? "Decrypt" : `Intercept ${escapeHtml(v.target_team_name)}`}
           </h3>
-          ${v.is_own_team ? `<span class="badge badge-blue">Own Team</span>` : `<span class="badge badge-amber">Intercept</span>`}
+          ${v.is_own_team ? `<span class="badge badge-blue">Own</span>` : `<span class="badge badge-red">Intercept</span>`}
         </div>
         ${slotsHtml}
         <div class="row" style="margin:10px 0">${statusLine}</div>
         ${actionBtn}
+        <div class="muted" style="margin-top:8px;font-size:11px;text-transform:none;text-align:center">Guesses stay hidden until reveal (simultaneous speed-up over rulebook Steps 5–6).</div>
       </div>
     `;
   }).join("");
@@ -337,7 +427,7 @@ function renderTiebreakCard(p, myTeam) {
     return `
       <div class="card">
         <h3 class="card-title">Tiebreaker in progress</h3>
-        <p class="muted">Tied teams: ${tb.tied_team_names.map(escapeHtml).join(", ")}. Waiting for their word guesses...</p>
+        <p class="muted" style="text-transform:none">Tied teams: ${tb.tied_team_names.map(escapeHtml).join(", ")}. Waiting for their word guesses...</p>
       </div>
     `;
   }
@@ -349,7 +439,7 @@ function renderTiebreakCard(p, myTeam) {
       return `
         <div class="card">
           <h3 class="card-title">Guess submitted</h3>
-          <p class="muted">Your guess for ${escapeHtml(target.target_team_name)} is in. Waiting on the host...</p>
+          <p class="muted" style="text-transform:none">Your guess for ${escapeHtml(target.target_team_name)} is in. Waiting on the host...</p>
           <div>${(target.words || []).map((w) => `<span class="chip">${escapeHtml(w)}</span>`).join("")}</div>
         </div>
       `;
@@ -381,7 +471,7 @@ function renderGameOverCard() {
   const scores = (result.scores || []).map((s) => `
     <div class="row between" style="margin-top:6px">
       <span>${escapeHtml(s.team_name)}</span>
-      <span class="muted">${s.interceptions} intercepts · ${s.miscommunications} misses · score ${s.score}</span>
+      <span class="muted" style="text-transform:none">${s.interceptions} intercepts · ${s.miscommunications} misses · score ${s.score}</span>
     </div>
   `).join("");
   let headline = "Game Over";
@@ -426,17 +516,29 @@ function renderPhaseCard(p, myTeam) {
       if (myTeam.hints_submitted) return renderSealedEncryptorCard(myTeam);
       if (canEnterHints(p, myTeam)) {
         const digits = (myTeam.my_code || "").split("");
+        const warns = clueWarnings(myTeam);
         return `
-          <div class="card" style="border-color:var(--accent)">
-            <div class="row between">
-              <h3 class="card-title" style="margin:0">You Are Encryptor!</h3>
-              <span class="badge badge-amber">Secret Code</span>
+          <div class="card" style="border-color:rgba(255,60,172,.45);display:flex;flex-direction:column;flex:1">
+            <h3 class="card-title" style="margin:0;color:var(--mag)">Encryptor</h3>
+            <div class="label-caps" style="text-align:center;margin-top:6px">Secret code</div>
+            <div class="code3 code-pill-row">${digits.map((d) => `<span class="code-digit">${d}</span>`).join("")}</div>
+            <div class="label-caps" style="margin:4px 0 8px">Transmit clues (max ${MAX_CLUE_LENGTH} chars, no repeats)</div>
+            ${[0, 1, 2].map((i) => `
+              <div class="cin">
+                <b>${escapeHtml(digits[i] || "?")}</b>
+                <div style="min-width:0">
+                  <input type="text" id="hintInput${i}" maxlength="${MAX_CLUE_LENGTH}"
+                    placeholder="Clue for #${digits[i]}"
+                    value="${escapeHtml(draftHints[i])}"
+                    oninput="updateHintDraft(${i}, this.value)">
+                  <div class="muted" id="hintCount${i}" style="text-align:right;font-size:10px;margin-top:2px">${draftHints[i].trim().length}/${MAX_CLUE_LENGTH}</div>
+                </div>
+              </div>
+            `).join("")}
+            <div id="clueWarnBox" style="margin:6px 0">
+              ${warns.map((w) => `<div class="muted" style="color:var(--amber);text-transform:none">⚠ ${escapeHtml(w)}</div>`).join("")}
             </div>
-            <div class="code-pill-row">${digits.map((d) => `<div class="code-digit">${d}</div>`).join("")}</div>
-            <div style="margin-bottom:8px"><input type="text" id="hintInput0" placeholder="Clue 1 (for #${digits[0]})" value="${escapeHtml(draftHints[0])}" oninput="draftHints[0]=this.value"></div>
-            <div style="margin-bottom:8px"><input type="text" id="hintInput1" placeholder="Clue 2 (for #${digits[1]})" value="${escapeHtml(draftHints[1])}" oninput="draftHints[1]=this.value"></div>
-            <div style="margin-bottom:10px"><input type="text" id="hintInput2" placeholder="Clue 3 (for #${digits[2]})" value="${escapeHtml(draftHints[2])}" oninput="draftHints[2]=this.value"></div>
-            <button class="btn btn-block" onclick="submitMyHints()">Send 3 Clues</button>
+            <button class="btn btn-block mag fill" style="margin-top:auto" onclick="submitMyHints()">Send Transmission</button>
           </div>
         `;
       }
@@ -445,7 +547,7 @@ function renderPhaseCard(p, myTeam) {
     return `
       <div class="card">
         <h3 class="card-title">Waiting for Clues</h3>
-        <div class="muted" style="margin-bottom:10px">Encryptor: <strong>${escapeHtml(encName)}</strong></div>
+        <div class="muted" style="margin-bottom:10px;text-transform:none">Encryptor: <strong>${escapeHtml(encName)}</strong></div>
         ${!myTeam.hints_submitted
           ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'take_encryptor'})">Take Over as Encryptor</button>`
           : `<span class="badge badge-green">Your team's clues are ready!</span>`}
@@ -454,16 +556,10 @@ function renderPhaseCard(p, myTeam) {
   }
 
   if (state.phase === "voting") {
-    if (p.encryptor_locked && myTeam.hints_submitted) {
-      // Show sealed screen plus any intercept vote cards they can still play
-      const interceptVotes = (state.my_votes || []).filter((v) => !v.is_own_team);
-      if (!interceptVotes.length) return renderSealedEncryptorCard(myTeam);
-      const sealed = renderSealedEncryptorCard(myTeam);
-      const saved = state.my_votes;
-      state.my_votes = interceptVotes;
-      const votes = renderVoteCards();
-      state.my_votes = saved;
-      return sealed + votes;
+    // Only seal the Encryptor during their OWN team's decoding turn!
+    // During the opponent's turn, Encryptor participates in intercepting & team chat.
+    if (p.is_encryptor && state.active_team_idx === myTeam.id) {
+      return renderSealedEncryptorCard(myTeam);
     }
     return renderVoteCards();
   }
@@ -474,7 +570,7 @@ function renderPhaseCard(p, myTeam) {
 
 function renderChatMessages(msgs) {
   if (!msgs.length) {
-    return `<div class="muted">No messages yet. Whisper silently to your team!</div>`;
+    return `<div class="muted" style="text-transform:none">No messages yet. Whisper silently to your team!</div>`;
   }
   return msgs.map((m) => `
     <div class="chat-msg ${m.kind === "quick" ? "quick" : ""}">
@@ -493,7 +589,7 @@ function renderTeamChatCard(myTeam) {
           <span class="badge badge-amber">Encryptor Locked</span>
         </div>
         <div class="chat-feed" id="chatFeed">${renderChatMessages(myTeam.chat || [])}</div>
-        <div class="muted" style="margin-top:10px">Encryptors stay silent until their code is revealed.</div>
+        <div class="muted" style="margin-top:10px;text-transform:none">Encryptors stay silent while writing clues or while their team decodes.</div>
       </div>
     `;
   }
@@ -572,7 +668,7 @@ function renderHistoryAndNotes(myTeam) {
         <button class="tab-btn ${activeNotesTab === "personal" ? "active" : ""}" onclick="activeNotesTab='personal';renderGame()">Personal Notes</button>
       </div>
       ${locked && activeNotesTab === "team"
-        ? `<div class="muted">Encryptors stay silent until their code is revealed.</div>`
+        ? `<div class="muted" style="text-transform:none">Encryptors stay silent while writing clues or while their team decodes.</div>`
         : (activeNotesTab === "team"
           ? `<textarea id="teamNotesBox" rows="3" placeholder="Shared only with your team..." oninput="onTeamNotesInput(this.value)">${escapeHtml(myTeam.notes)}</textarea>`
           : `<textarea id="personalNotesBox" rows="3" placeholder="Private notes on this iPhone..." oninput="localStorage.setItem('decrypto_personal_notes', this.value)">${escapeHtml(personalVal)}</textarea>`)}
@@ -608,8 +704,15 @@ function renderGame() {
   }
 
   const activeElId = document.activeElement ? document.activeElement.id : null;
-  if (activeElId === "teamNotesBox" || activeElId === "personalNotesBox" || activeElId === "chatInput" || (activeElId && activeElId.startsWith("tb_"))) {
-    updateTopSectionsOnly();
+  if (
+    activeElId === "teamNotesBox" ||
+    activeElId === "personalNotesBox" ||
+    activeElId === "chatInput" ||
+    (activeElId && (activeElId.startsWith("tb_") || activeElId.startsWith("hintInput")))
+  ) {
+    if (!activeElId.startsWith("hintInput")) {
+      updateTopSectionsOnly();
+    }
     updateChatFeedOnly();
     return;
   }
@@ -617,38 +720,38 @@ function renderGame() {
   let timerBadge = "";
   if (state.phase === "voting" && state.timer.vote_seconds) {
     const rem = state.timer.remaining_seconds ?? 0;
-    timerBadge = `<span class="badge ${rem <= 10 ? "badge-red" : "badge-amber"}">⏱ ${rem}s</span>`;
+    const paused = state.timer.paused ? " ⏸" : "";
+    timerBadge = `<span class="badge ${rem <= 10 ? "badge-red" : "badge-amber"}">⏱ ${rem}s${paused}</span>`;
   }
 
   const wordsHtml = myTeam ? `
     <div class="card team-card team-accent-${myTeam.id}">
-      <div class="row between" style="margin-bottom:10px">
-        <div class="row"><span class="team-dot"></span><h3 class="card-title" style="margin:0">Your Secret Words</h3></div>
-        <span class="badge badge-blue">Locked</span>
-      </div>
-      <div class="grid-4">
+      <div class="label-caps" style="margin-bottom:8px;text-align:left">Keywords · locked</div>
+      <div class="grid-4" style="grid-template-columns:1fr 1fr;gap:5px">
         ${myTeam.words.map((w, i) => `
-          <div class="word-box">
-            <div class="word-num">${i + 1}</div>
-            <div class="word-text">${escapeHtml(w)}</div>
+          <div class="keyword-chip">
+            <span class="n">${i + 1}</span>
+            <span>${escapeHtml(w)}</span>
           </div>
         `).join("")}
       </div>
     </div>
   ` : "";
 
+  const teamColor = myTeam ? `var(--team-${myTeam.id})` : "var(--cyan)";
   document.getElementById("app").innerHTML = `
-    <div class="topbar">
+    <div class="phone-top topbar mobile-top" style="border-bottom:1px solid rgba(34,230,255,.15);margin-bottom:0;width:calc(100% + 32px);margin-left:-16px;margin-right:-16px;box-sizing:border-box">
       <div>
-        <div class="row">
-          <strong>${escapeHtml(p.name)}</strong>
-          ${myTeam ? `<span class="badge badge-blue">${escapeHtml(myTeam.name)}</span>` : ""}
-        </div>
-        <div class="muted">Round ${state.round_num} · ${phaseLabel()}</div>
+        <div><strong style="color:var(--txt);font-family:var(--disp);letter-spacing:1px">${escapeHtml(p.name)}</strong></div>
+        <div>R${state.round_num} · ${phaseLabel()}</div>
       </div>
-      <div class="row">${timerBadge}</div>
+      <div class="row">
+        ${myTeam ? `<span style="color:${teamColor};font-family:var(--disp);letter-spacing:1px">${escapeHtml(myTeam.name)}</span>` : ""}
+        ${timerBadge}
+      </div>
     </div>
     ${renderPersonalBanner()}
+    ${renderPausedBanner()}
     ${wordsHtml}
     <div id="phaseCardWrap">${renderPhaseCard(p, myTeam)}</div>
     ${state.phase === "game_over" ? "" : renderTeamChatCard(myTeam)}
@@ -675,24 +778,32 @@ function scrollChatToBottom() {
   if (feed) feed.scrollTop = feed.scrollHeight;
 }
 
-if (playerId) {
+if (playerId && playerToken) {
   fetch("/api/join", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: playerName || "Player", player_id: playerId }),
+    body: JSON.stringify({
+      name: playerName || "Player",
+      player_id: playerId,
+      token: playerToken,
+    }),
   })
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data) {
+        playerId = data.player_id;
+        playerToken = data.token;
+        localStorage.setItem("decrypto_player_id", playerId);
+        localStorage.setItem("decrypto_player_token", playerToken);
         state = data.state;
         connectWS();
       } else {
-        localStorage.removeItem("decrypto_player_id");
-        playerId = "";
+        clearCredentials();
       }
       render();
     })
     .catch(() => renderJoin());
 } else {
+  clearCredentials();
   renderJoin();
 }

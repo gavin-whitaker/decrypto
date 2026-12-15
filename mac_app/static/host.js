@@ -94,17 +94,23 @@ function phaseLabel() {
 function renderHeaderControls() {
   const el = document.getElementById("headerControls");
   if (state.phase === "lobby") {
-    el.innerHTML = `<span class="badge badge-blue">Lobby Setup</span>`;
+    const discBtn = state.lobby && state.lobby.disconnected_count > 0
+      ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'kick_disconnected'})">Clear Offline (${state.lobby.disconnected_count})</button>`
+      : "";
+    el.innerHTML = `<span class="live-dot">LIVE</span><span class="badge badge-blue">Lobby Setup</span>${discBtn}`;
     return;
   }
 
   let timerHtml = "";
   if (state.phase === "voting" && state.timer.vote_seconds) {
     const rem = state.timer.remaining_seconds ?? 0;
-    const paused = state.timer.paused ? " (Paused)" : "";
+    const total = state.timer.vote_seconds || 1;
+    const pct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)));
     timerHtml = `
-      <span class="badge ${rem <= 10 ? "badge-red" : "badge-amber"}">⏱ ${rem}s${paused}</span>
-      <button class="btn btn-secondary btn-sm" onclick="send({action:'toggle_pause'})">
+      <div class="ring" style="width:56px;height:56px;background:conic-gradient(var(--mag) 0 ${pct}%, #1a2036 ${pct}% 100%);box-shadow:0 0 16px rgba(255,60,172,.35)" title="${rem}s">
+        <div style="width:42px;height:42px;font-size:12px">${rem}s</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" onclick="send({action:'toggle_pause'})" ${state.timer.paused_by_disconnect ? "disabled" : ""}>
         ${state.timer.paused ? "Resume" : "Pause"}
       </button>
     `;
@@ -116,13 +122,18 @@ function renderHeaderControls() {
   } else if (state.phase === "turn_reveal") {
     const nextLabel = state.has_more_teams_in_round ? "Next Team →" : "End Round →";
     advanceBtn = `<button class="btn btn-green btn-sm" onclick="send({action:'next_round'})">${nextLabel}</button>`;
-  } else if (state.phase === "tiebreaker" && state.tiebreak && state.tiebreak.all_submitted) {
-    advanceBtn = `<button class="btn btn-green btn-sm" onclick="send({action:'finalize_tiebreak'})">Finalize Tiebreaker</button>`;
+  } else if (state.phase === "tiebreaker" && state.tiebreak) {
+    if (state.tiebreak.all_submitted || state.tiebreak.revealed) {
+      advanceBtn = `<button class="btn btn-green btn-sm" onclick="send({action:'finalize_tiebreak'})">Finalize Tiebreaker</button>`;
+    } else {
+      advanceBtn = `<button class="btn btn-secondary btn-sm" onclick="send({action:'force_reveal'})">Force Reveal</button>`;
+    }
   }
 
   el.innerHTML = `
-    <span class="badge badge-blue">Round ${state.round_num} · ${phaseLabel()}</span>
-    <span class="badge badge-amber">${state.clue_mode === "simultaneous" ? "Simultaneous clues" : "Turn-by-turn clues"}</span>
+    <span class="live-dot">LIVE</span>
+    <span class="badge badge-blue">R${state.round_num} · ${phaseLabel()}</span>
+    <span class="badge badge-amber">${state.clue_mode === "simultaneous" ? "Official" : "House: Turn-by-turn"}</span>
     ${timerHtml}
     ${advanceBtn}
     <button class="btn btn-red btn-sm" onclick="openResetModal()">New Game</button>
@@ -142,10 +153,13 @@ function renderLobby() {
   `).join("");
 
   const timerVal = state.timer.vote_seconds === null ? "0" : String(state.timer.vote_seconds);
-  const clueMode = (state.lobby && state.lobby.clue_mode) || state.clue_mode || "sequential";
+  const clueMode = (state.lobby && state.lobby.clue_mode) || state.clue_mode || "simultaneous";
+  const canStart = Boolean(state.lobby && state.lobby.can_start);
+  const startErrors = (state.lobby && state.lobby.start_errors) || [];
+  const teamWarnings = (state.lobby && state.lobby.team_warnings) || [];
 
   const unassignedHtml = state.unassigned_players.length === 0
-    ? `<div class="muted">Everyone is assigned to a team!</div>`
+    ? `<div class="muted" style="text-transform:none">Everyone is assigned to a team!</div>`
     : state.unassigned_players.map((p) => renderPlayerAssignRow(p, null)).join("");
 
   const teamsHtml = state.teams.map((t) => `
@@ -155,10 +169,10 @@ function renderLobby() {
           <span class="team-dot"></span>
           <h3 class="card-title" style="margin:0">${escapeHtml(t.name)}</h3>
         </div>
-        <span class="badge">${t.players.length}</span>
+        <span class="badge">${t.players.filter((p) => p.connected).length} online</span>
       </div>
       ${t.players.length === 0
-        ? `<div class="muted">Assign players here</div>`
+        ? `<div class="muted" style="text-transform:none">Assign at least 2 players here</div>`
         : t.players.map((p) => renderPlayerAssignRow(p, t.id)).join("")}
     </div>
   `).join("");
@@ -166,29 +180,28 @@ function renderLobby() {
   const displayUrl = (joinInfo.mdns_url || joinInfo.join_url || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
   const fallbackIp = (joinInfo.join_url || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
 
+  const statusHtml = [
+    ...startErrors.map((e) => `<div class="muted" style="color:var(--mag);text-transform:none;margin-top:6px">• ${escapeHtml(e)}</div>`),
+    ...teamWarnings.map((w) => `<div class="muted" style="color:var(--amber);text-transform:none;margin-top:6px">⚠ ${escapeHtml(w)}</div>`),
+  ].join("");
+
   app.innerHTML = `
     <div class="grid-2" style="margin-bottom:16px">
       <div class="join-hero">
-        <div class="badge badge-blue" style="margin-bottom:12px">Scan or Type on iPhone</div>
-        <div>
+        <div class="label-caps" style="margin-bottom:12px;color:var(--lime)">▸ Scan or type on phone</div>
+        <div class="pair-box">
           <div class="qr-box"><img src="/api/qr.svg" alt="Join QR Code"></div>
+          <div class="join-link-big">${escapeHtml(displayUrl)}</div>
+          <div class="muted" style="margin-top:8px;text-transform:none;letter-spacing:0.4px">IP fallback: ${escapeHtml(fallbackIp)} · ${totalPlayers} joined</div>
         </div>
-        <div class="join-link-big">${escapeHtml(displayUrl)}</div>
-        <div class="muted" style="margin-top:4px">IP fallback: ${escapeHtml(fallbackIp)} · ${totalPlayers} joined</div>
       </div>
 
-      <div class="card" style="margin-bottom:0">
-        <h3 class="card-title">Game Setup</h3>
+      <div class="card connect-card" style="margin-bottom:0;text-align:left">
+        <div class="row between" style="margin-bottom:10px">
+          <h3 class="card-title">Game Setup</h3>
+          <span class="badge badge-blue">2 Teams · 2–4 / team</span>
+        </div>
         <div class="grid-2" style="gap:10px;margin-bottom:10px">
-          <div>
-            <label class="muted">Teams (2–5)</label>
-            <select id="numTeamsSelect" onchange="saveConfig()">
-              <option value="2" ${state.num_teams === 2 ? "selected" : ""}>2 Teams</option>
-              <option value="3" ${state.num_teams === 3 ? "selected" : ""}>3 Teams</option>
-              <option value="4" ${state.num_teams === 4 ? "selected" : ""}>4 Teams</option>
-              <option value="5" ${state.num_teams === 5 ? "selected" : ""}>5 Teams</option>
-            </select>
-          </div>
           <div>
             <label class="muted">Vote Timer</label>
             <select id="voteSecondsSelect" onchange="saveConfig()">
@@ -198,6 +211,13 @@ function renderLobby() {
               <option value="60" ${timerVal === "60" ? "selected" : ""}>60s</option>
               <option value="90" ${timerVal === "90" ? "selected" : ""}>90s</option>
               <option value="120" ${timerVal === "120" ? "selected" : ""}>120s</option>
+            </select>
+          </div>
+          <div>
+            <label class="muted">Clue Giving</label>
+            <select id="clueModeSelect" onchange="saveConfig()">
+              <option value="simultaneous" ${clueMode === "simultaneous" ? "selected" : ""}>Both teams at once (Official)</option>
+              <option value="sequential" ${clueMode === "sequential" ? "selected" : ""}>Turn by turn (House rule)</option>
             </select>
           </div>
         </div>
@@ -215,23 +235,22 @@ function renderLobby() {
             </select>
           </div>
         </div>
-        <div style="margin-bottom:10px">
-          <label class="muted">Clue Giving</label>
-          <select id="clueModeSelect" onchange="saveConfig()">
-            <option value="sequential" ${clueMode === "sequential" ? "selected" : ""}>Turn by turn (default)</option>
-            <option value="simultaneous" ${clueMode === "simultaneous" ? "selected" : ""}>Both teams at once</option>
-          </select>
-        </div>
         <div class="grid-2" style="gap:8px">${teamNameInputs}</div>
+        ${statusHtml}
         <div class="row" style="margin-top:12px">
-          <button class="btn btn-secondary" onclick="send({action:'randomize_teams'})">Shuffle Teams</button>
-          <button class="btn btn-green" style="flex:1" onclick="send({action:'start_game'})">Start Party Game</button>
+          <button class="btn btn-secondary" onclick="send({action:'randomize_teams'})">Shuffle</button>
+          <button class="btn btn-green" style="flex:1" ${canStart ? "" : "disabled"} onclick="send({action:'start_game'})">Start</button>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <h3 class="card-title">Unassigned Players</h3>
+      <div class="row between" style="margin-bottom:8px">
+        <h3 class="card-title">Unassigned Players</h3>
+        ${state.lobby && state.lobby.disconnected_count > 0
+          ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'kick_disconnected'})">Remove Offline</button>`
+          : ""}
+      </div>
       ${unassignedHtml}
     </div>
 
@@ -240,9 +259,10 @@ function renderLobby() {
 }
 
 function renderPlayerAssignRow(player, currentTeamId) {
+  const pubId = escapeHtml(player.public_id);
   const buttons = state.teams.map((t, idx) => `
     <button class="btn btn-sm ${currentTeamId === t.id ? "" : "btn-secondary"}"
-      onclick="send({action:'assign_team', player_id:'${player.id}', team_id:${t.id}})">
+      onclick="send({action:'assign_team', player_id:'${pubId}', team_id:${t.id}})">
       T${idx + 1}
     </button>
   `).join("");
@@ -251,26 +271,29 @@ function renderPlayerAssignRow(player, currentTeamId) {
       <div class="row">
         <span class="dot ${player.connected ? "dot-on" : "dot-off"}"></span>
         <strong>${escapeHtml(player.name)}</strong>
+        ${player.connected ? "" : `<span class="badge badge-amber">Offline</span>`}
       </div>
-      <div class="row">${buttons}</div>
+      <div class="row">
+        ${buttons}
+        <button class="btn btn-red btn-sm" title="Kick player" onclick="send({action:'kick_player', player_id:'${pubId}'})">Kick</button>
+      </div>
     </div>
   `;
 }
 
 function saveConfig() {
-  const numTeams = parseInt(document.getElementById("numTeamsSelect").value, 10);
   const voteSeconds = parseInt(document.getElementById("voteSecondsSelect").value, 10);
   const winInterceptions = parseInt(document.getElementById("winIntSelect").value, 10);
   const loseMiscommunications = parseInt(document.getElementById("loseMisSelect").value, 10);
   const clueMode = document.getElementById("clueModeSelect").value;
   const teamNames = [];
-  for (let i = 0; i < numTeams; i++) {
+  for (let i = 0; i < 2; i++) {
     const inp = document.getElementById(`teamName_${i}`);
     teamNames.push(inp ? inp.value : `Team ${i + 1}`);
   }
   send({
     action: "configure",
-    num_teams: numTeams,
+    num_teams: 2,
     team_names: teamNames,
     vote_seconds: voteSeconds,
     win_interceptions: winInterceptions,
@@ -296,47 +319,79 @@ function renderDigitRow(digits, matches) {
   }).join("")}</div>`;
 }
 
+function renderWaitingBanner() {
+  const stalled = state.waiting_for_players || [];
+  if (!stalled.length || state.phase !== "voting") return "";
+  const lines = stalled.map((s) => {
+    const who = (s.missing_players && s.missing_players.length)
+      ? s.missing_players.join(", ")
+      : s.team_name;
+    return `Waiting for <strong>${escapeHtml(who)}</strong> to reconnect (${escapeHtml(s.team_name)})`;
+  });
+  return `<div class="card" style="border-color:var(--amber);background:rgba(255,176,32,.12);text-align:center">
+    <span class="badge badge-amber">Vote Paused</span>
+    <div style="margin-top:6px">${lines.join(" · ")}</div>
+    <div class="muted" style="margin-top:4px;text-transform:none">Kick the offline player below or click Force Reveal to continue without a miscommunication penalty.</div>
+  </div>`;
+}
+
 function renderPhaseBanner() {
   const active = state.active_team || {};
   if (state.phase === "giving_hints") {
     return `<div class="card phase-banner">
-      <strong>${escapeHtml(active.name || "Team")}'s code giver is writing...</strong>
-      <div class="muted">${active.encryptor_name ? escapeHtml(active.encryptor_name) : "Encryptor"} ${state.clue_mode === "simultaneous" ? "· simultaneous mode (all teams writing)" : ""}</div>
+      <strong>${state.clue_mode === "simultaneous" ? "Both Encryptors are writing clues..." : `${escapeHtml(active.name || "Team")}'s code giver is writing...`}</strong>
+      <div class="muted" style="text-transform:none">${state.clue_mode === "simultaneous" ? "Official rules: clues stay hidden until both teams submit." : `${active.encryptor_name ? escapeHtml(active.encryptor_name) : "Encryptor"} · House rule (turn by turn)`}</div>
     </div>`;
   }
   if (state.phase === "voting") {
-    return `<div class="card phase-banner">
-      <strong>Voting on ${escapeHtml(active.name || "Team")}'s code</strong>
-      <div class="muted">Decrypt + intercepts lock in, then reveal.</div>
+    const hints = (state.teams[state.active_team_idx] && state.teams[state.active_team_idx].current_hints) || [];
+    return `<div class="card transmit">
+      <div class="row between" style="margin-bottom:10px">
+        <span class="label-caps"><b style="color:var(--mag)">Transmission</b> · ${escapeHtml(active.name || "Team")}</span>
+        <span class="muted" style="text-transform:none">Simultaneous hidden voting (speed-up over rulebook Steps 5–6)</span>
+      </div>
+      <div class="grid-teams" style="grid-template-columns:repeat(3,1fr);gap:12px">
+        ${[0, 1, 2].map((i) => `
+          <div style="border:1px solid var(--line);background:var(--inset);border-radius:8px;padding:10px 12px;font-family:var(--mono);text-align:left">
+            <small style="color:var(--dim);font-size:11px;letter-spacing:2px">PKT ${i + 1}</small>
+            <b style="display:block;font-size:18px;color:var(--txt);margin-top:2px;font-weight:600"><span style="color:var(--lime)">&gt; </span>${escapeHtml(hints[i] || "····")}</b>
+          </div>
+        `).join("")}
+      </div>
     </div>`;
   }
   if (state.phase === "turn_reveal" && state.reveal) {
     const r = state.reveal;
+    const ownBadge = r.own_guess
+      ? (r.own_guess.no_attempt
+        ? `<span class="badge badge-amber">No Attempt (Disconnected)</span>`
+        : `<span class="badge ${r.own_guess.correct ? "badge-green" : "badge-amber"}">${r.own_guess.correct ? "Decrypted!" : "Miscommunication"}</span>`)
+      : "";
     const own = r.own_guess
       ? `<div class="guess-block">
           <div class="row between">
             <strong>${escapeHtml(r.own_guess.guessing_team_name)} (Decrypt)</strong>
-            <span class="badge ${r.own_guess.correct ? "badge-green" : "badge-red"}">${r.own_guess.correct ? "Decrypted!" : "Miscommunication"}</span>
+            ${ownBadge}
           </div>
-          ${renderDigitRow(r.own_guess.guess_digits, r.own_guess.digit_matches)}
+          ${r.own_guess.no_attempt ? `<div class="muted" style="margin-top:4px;text-transform:none">No miscommunication token awarded.</div>` : renderDigitRow(r.own_guess.guess_digits, r.own_guess.digit_matches)}
         </div>`
       : "";
     const intercepts = (r.intercepts || []).map((g) => `
       <div class="guess-block">
         <div class="row between">
           <strong>${escapeHtml(g.guessing_team_name)} (Intercept)</strong>
-          <span class="badge ${g.correct ? "badge-green" : "badge-red"}">${g.correct ? "Intercepted!" : "Missed"}</span>
+          <span class="badge ${g.no_attempt ? "badge-amber" : (g.correct ? "badge-green" : "badge-red")}">${g.no_attempt ? "No Attempt" : (g.correct ? "Intercepted!" : "Missed")}</span>
         </div>
-        ${renderDigitRow(g.guess_digits, g.digit_matches)}
+        ${g.no_attempt ? "" : renderDigitRow(g.guess_digits, g.digit_matches)}
       </div>
-    `).join("") || `<div class="muted">No intercept attempts.</div>`;
-    return `<div class="card" style="border-color:var(--green)">
+    `).join("") || `<div class="muted" style="text-transform:none">No intercept attempts.</div>`;
+    return `<div class="card transmit" style="border-color:rgba(182,255,60,.35);background:rgba(182,255,60,.05)">
       <div class="row between">
         <h3 class="card-title" style="margin:0">${escapeHtml(r.target_team_name)} Revealed</h3>
         <span class="badge badge-green">${(r.code || "").split("").join("-")}</span>
       </div>
       ${renderDigitRow(r.code_digits)}
-      <div class="muted" style="margin:8px 0">${(r.hints || []).map(escapeHtml).join(" · ")}</div>
+      <div class="muted" style="margin:8px 0;text-transform:none">${(r.hints || []).map(escapeHtml).join(" · ")}</div>
       ${own}
       <div style="margin-top:8px">${intercepts}</div>
     </div>`;
@@ -353,16 +408,27 @@ function renderPhaseBanner() {
 function renderTiebreakPanel() {
   const tb = state.tiebreak;
   if (!tb) return "";
+  const revealed = Boolean(tb.all_submitted || tb.revealed);
   const rows = (tb.guesses || []).map((g) => {
+    if (!revealed) {
+      return `
+        <div class="card">
+          <div class="row between">
+            <strong>${escapeHtml(g.guessing_team_name)} → ${escapeHtml(g.target_team_name)}</strong>
+            <span class="badge ${g.submitted ? "badge-green" : "badge-amber"}">${g.submitted ? "Submitted" : "Waiting"}</span>
+          </div>
+        </div>
+      `;
+    }
     if (!g.submitted) {
-      return `<div class="card"><strong>${escapeHtml(g.guessing_team_name)}</strong> → ${escapeHtml(g.target_team_name)}: <span class="badge badge-amber">Waiting</span></div>`;
+      return `<div class="card"><strong>${escapeHtml(g.guessing_team_name)}</strong> → ${escapeHtml(g.target_team_name)}: <span class="badge badge-amber">Not submitted (0/4)</span></div>`;
     }
     const slots = (g.words || []).map((w, i) => {
       const matched = g.final_matches ? g.final_matches[i] : false;
       const targetWord = (g.target_words || [])[i] || "";
       return `
         <div class="row between" style="margin-top:6px">
-          <span><strong>${i + 1}.</strong> ${escapeHtml(w)} <span class="muted">vs ${escapeHtml(targetWord)}</span></span>
+          <span><strong>${i + 1}.</strong> ${escapeHtml(w)} <span class="muted" style="text-transform:none">vs ${escapeHtml(targetWord)}</span></span>
           <button class="btn btn-sm ${matched ? "btn-green" : "btn-red"}"
             onclick="send({action:'set_tiebreak_override', guessing_team_id:${g.guessing_team_id}, target_team_id:${g.target_team_id}, slot:${i}, matched:${matched ? "false" : "true"}})">
             ${matched ? "Match" : "Miss"}
@@ -384,7 +450,10 @@ function renderTiebreakPanel() {
   return `
     <div class="card phase-banner">
       <strong>Tiebreaker</strong>
-      <div class="muted">Tied: ${tb.tied_team_names.map(escapeHtml).join(", ")}. Toggle matches, then Finalize.</div>
+      <div class="muted" style="text-transform:none">
+        Tied: ${tb.tied_team_names.map(escapeHtml).join(", ")}.
+        ${revealed ? "Review matches and click Finalize Tiebreaker." : "Real keywords stay hidden until all tied teams submit (or Force Reveal)."}
+      </div>
     </div>
     ${rows}
   `;
@@ -398,7 +467,7 @@ function renderGameOverPanel() {
   const scores = (result.scores || []).map((s) => `
     <div class="row between" style="margin-top:6px">
       <span>${escapeHtml(s.team_name)}</span>
-      <span class="muted">${s.interceptions} intercepts · ${s.miscommunications} misses · score ${s.score}</span>
+      <span class="muted" style="text-transform:none">${s.interceptions} intercepts · ${s.miscommunications} misses · score ${s.score}</span>
     </div>
   `).join("");
   const words = state.teams.map((t) => `
@@ -428,24 +497,25 @@ function renderDashboard() {
   const app = document.getElementById("app");
   const winTarget = state.status.win_interceptions || 2;
   const loseTarget = state.status.lose_miscommunications || 2;
+  const betweenRounds = state.phase === "turn_reveal" || state.phase === "game_over" || state.phase === "tiebreaker";
 
   const teamCards = state.teams.map((t) => {
-    const isActiveTurn = (state.phase === "voting" || state.phase === "turn_reveal" || state.phase === "giving_hints") && t.id === state.active_team_idx;
+    const isActiveTurn = (state.phase === "voting" || state.phase === "turn_reveal" || (state.phase === "giving_hints" && state.clue_mode === "sequential")) && t.id === state.active_team_idx;
     let hintsBlock = "";
     if (state.phase === "giving_hints") {
       if (state.clue_mode === "sequential" && t.id !== state.active_team_idx) {
-        hintsBlock = `<div class="muted" style="margin-top:10px">Waiting for their turn...</div>`;
+        hintsBlock = `<div class="muted" style="margin-top:10px;text-transform:none">Waiting for their turn...</div>`;
       } else {
         hintsBlock = t.hints_submitted
           ? `<div style="margin-top:10px"><span class="badge badge-green">Clues Ready (Hidden)</span></div>`
-          : `<div class="muted" style="margin-top:10px">Encryptor <strong>${escapeHtml(t.encryptor_name || "?")}</strong> is writing clues...</div>`;
+          : `<div class="muted" style="margin-top:10px;text-transform:none">Encryptor <strong>${escapeHtml(t.encryptor_name || "?")}</strong> is writing clues...</div>`;
       }
     } else if (t.current_hints) {
       hintsBlock = `<div style="margin-top:10px">${t.current_hints.map((h) => `<span class="chip">${escapeHtml(h)}</span>`).join("")}</div>`;
     } else if (t.turn_revealed) {
       hintsBlock = "";
     } else {
-      hintsBlock = `<div class="muted" style="margin-top:10px">Waiting for their turn this round...</div>`;
+      hintsBlock = `<div class="muted" style="margin-top:10px;text-transform:none">Waiting for their turn this round...</div>`;
     }
 
     const codeBlock = t.revealed_code
@@ -453,13 +523,27 @@ function renderDashboard() {
       : "";
 
     const voteBlock = (t.vote_status || []).map((v) => `
-      <div class="muted" style="margin-top:5px">
+      <div class="muted" style="margin-top:5px;text-transform:none">
         Guessing ${escapeHtml(v.target_team_name)}:
         ${v.locked
           ? `<span class="badge badge-green">Locked</span>`
           : `<span class="badge badge-amber">${v.agreed_count}/${v.required_count} agreed</span>`}
       </div>
     `).join("");
+
+    const rosterBlock = (t.players || []).map((p) => {
+      const canKick = betweenRounds || !p.connected;
+      return `
+        <div class="row between" style="margin-top:6px;font-family:var(--mono);font-size:12px">
+          <div class="row">
+            <span class="dot ${p.connected ? "dot-on" : "dot-off"}"></span>
+            <span>${escapeHtml(p.name)}</span>
+            ${p.connected ? "" : `<span class="badge badge-amber" style="padding:2px 8px;font-size:10px">Offline</span>`}
+          </div>
+          ${canKick ? `<button class="btn btn-red btn-sm" style="min-height:28px;padding:4px 10px;font-size:11px" onclick="send({action:'kick_player', player_id:'${escapeHtml(p.public_id)}'})">Kick</button>` : ""}
+        </div>
+      `;
+    }).join("");
 
     return `
       <div class="card team-card team-accent-${t.id}" style="margin-bottom:0;${isActiveTurn ? "box-shadow:0 0 0 2px var(--accent), 0 10px 30px rgba(0,0,0,0.35)" : ""}">
@@ -477,6 +561,7 @@ function renderDashboard() {
         ${hintsBlock}
         ${codeBlock}
         ${voteBlock}
+        <div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">${rosterBlock}</div>
       </div>
     `;
   }).join("");
@@ -508,11 +593,11 @@ function renderDashboard() {
   }).join("");
 
   const historyList = selTeam.history.length === 0
-    ? `<div class="muted">No completed turns yet.</div>`
+    ? `<div class="muted" style="text-transform:none">No completed turns yet.</div>`
     : selTeam.history.slice().reverse().map((r) => {
       const guesses = (r.guesses || []).map((g) => `
-        <span class="badge ${g.correct ? "badge-green" : "badge-red"}" style="margin-left:4px">
-          ${escapeHtml(g.guessing_team_name)} ${escapeHtml(g.guess)} ${g.correct ? "✓" : "✗"}
+        <span class="badge ${g.no_attempt ? "badge-amber" : (g.correct ? "badge-green" : "badge-red")}" style="margin-left:4px">
+          ${escapeHtml(g.guessing_team_name)} ${g.no_attempt ? "no attempt" : `${escapeHtml(g.guess)} ${g.correct ? "✓" : "✗"}`}
         </span>
       `).join("");
       return `
@@ -528,6 +613,7 @@ function renderDashboard() {
   const showBoard = state.phase !== "game_over" && state.phase !== "tiebreaker";
 
   app.innerHTML = `
+    ${renderWaitingBanner()}
     ${renderPhaseBanner()}
     ${state.phase === "game_over" ? "" : `<div class="grid-teams" style="margin-bottom:16px">${teamCards}</div>`}
     ${showBoard ? `

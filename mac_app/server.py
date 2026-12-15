@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import signal
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from mac_app.game import DecryptoGame
+from mac_app.game import DecryptoGame, GameError
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -35,6 +36,30 @@ def get_lan_ip() -> str:
     except OSError:
         pass
     return "127.0.0.1"
+
+
+def _parse_int(value: Any, error_message: str) -> int:
+    if isinstance(value, bool) or value is None:
+        raise GameError(error_message)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        s = value.strip()
+        if s and (s.isdigit() or (s[0] in ("-", "+") and s[1:].isdigit())):
+            return int(s)
+    raise GameError(error_message)
+
+
+def _parent_is_alive(parent_pid: int) -> bool:
+    if os.getppid() == 1:
+        return False
+    try:
+        os.kill(parent_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 class ConnectionManager:
@@ -63,19 +88,38 @@ class ConnectionManager:
             if not sockets:
                 self.player_sockets.pop(pid, None)
 
+    async def disconnect_player(self, player_id: str) -> None:
+        sockets = self.player_sockets.pop(player_id, set())
+        for ws in list(sockets):
+            try:
+                await ws.send_json({"type": "state", "data": {"role": "player", "registered": False, "phase": self.game.phase}})
+            except Exception:
+                pass
+            try:
+                await ws.close(code=1008)
+            except Exception:
+                pass
+
 
 class JoinRequest(BaseModel):
     name: str
     player_id: str | None = None
+    token: str | None = None
 
 
 def create_app(game: DecryptoGame | None = None) -> FastAPI:
     game_instance = game or DecryptoGame()
     manager = ConnectionManager(game_instance)
 
+    parent_pid_env = os.environ.get("DECRYPTO_PARENT_PID", "").strip()
+    parent_pid = int(parent_pid_env) if parent_pid_env.isdigit() else None
+
     async def timer_loop() -> None:
         while True:
             await asyncio.sleep(1.0)
+            if parent_pid is not None and not _parent_is_alive(parent_pid):
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
             if game_instance.phase == "voting":
                 if game_instance.check_timer_expired():
                     await manager.broadcast_state()
@@ -97,6 +141,13 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
     app = FastAPI(title="Decrypto LAN Host", lifespan=lifespan)
     app.state.game = game_instance
     app.state.manager = manager
+
+    @app.middleware("http")
+    async def no_cache_ui(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path in ("/", "/host") or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        return response
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -139,13 +190,14 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
     @app.post("/api/join")
     async def join_player(body: JoinRequest) -> JSONResponse:
         try:
-            player = game_instance.join_player(body.name, body.player_id)
-        except ValueError as exc:
+            player = game_instance.join_player(body.name, body.player_id, body.token)
+        except GameError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await manager.broadcast_state()
         return JSONResponse(
             {
                 "player_id": player.id,
+                "token": player.token,
                 "state": game_instance.serialize_for_player(player.id),
             }
         )
@@ -163,19 +215,54 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
         try:
             while True:
                 msg = await ws.receive_json()
+                if not isinstance(msg, dict):
+                    await ws.send_json({"type": "error", "message": "Invalid request."})
+                    continue
                 action = msg.get("action")
                 try:
                     if action == "configure":
+                        num_teams = msg.get("num_teams")
+                        if num_teams is not None:
+                            num_teams = _parse_int(num_teams, "Invalid team count.")
+                        win_int = msg.get("win_interceptions")
+                        if win_int is not None:
+                            win_int = _parse_int(win_int, "Invalid interceptions target.")
+                        lose_mis = msg.get("lose_miscommunications")
+                        if lose_mis is not None:
+                            lose_mis = _parse_int(lose_mis, "Invalid miscommunications limit.")
+                        vote_sec = msg.get("vote_seconds", "UNCHANGED")
+                        if vote_sec != "UNCHANGED" and vote_sec is not None:
+                            vote_sec = _parse_int(vote_sec, "Invalid vote timer value.")
                         game_instance.configure_lobby(
-                            num_teams=msg.get("num_teams"),
+                            num_teams=num_teams,
                             team_names=msg.get("team_names"),
-                            vote_seconds=msg.get("vote_seconds", "UNCHANGED"),
-                            win_interceptions=msg.get("win_interceptions"),
-                            lose_miscommunications=msg.get("lose_miscommunications"),
+                            vote_seconds=vote_sec,
+                            win_interceptions=win_int,
+                            lose_miscommunications=lose_mis,
                             clue_mode=msg.get("clue_mode"),
                         )
                     elif action == "assign_team":
-                        game_instance.assign_player_team(msg["player_id"], msg.get("team_id"))
+                        pid = msg.get("player_id")
+                        if not isinstance(pid, str) or not pid:
+                            raise GameError("Invalid player.")
+                        tid = msg.get("team_id")
+                        if tid is not None:
+                            tid = _parse_int(tid, "Invalid team.")
+                        game_instance.assign_player_team(pid, tid)
+                    elif action == "kick_player":
+                        pid = msg.get("player_id")
+                        if not isinstance(pid, str) or not pid:
+                            raise GameError("Invalid player.")
+                        kicked_pid = game_instance.kick_player(pid)
+                        await manager.disconnect_player(kicked_pid)
+                    elif action == "kick_disconnected":
+                        disconnected = [p.public_id for p in list(game_instance.players.values()) if not p.connected]
+                        for pub_id in disconnected:
+                            try:
+                                kicked_pid = game_instance.kick_player(pub_id)
+                                await manager.disconnect_player(kicked_pid)
+                            except GameError:
+                                pass
                     elif action == "randomize_teams":
                         game_instance.randomize_teams()
                     elif action == "start_game":
@@ -187,11 +274,14 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
                     elif action == "next_round":
                         game_instance.advance_next_round()
                     elif action == "set_tiebreak_override":
+                        g_tid = _parse_int(msg.get("guessing_team_id"), "Invalid guessing team.")
+                        t_tid = _parse_int(msg.get("target_team_id"), "Invalid target team.")
+                        slot = _parse_int(msg.get("slot"), "Invalid word slot.")
                         matched = msg.get("matched")
                         game_instance.set_tiebreak_override(
-                            int(msg["guessing_team_id"]),
-                            int(msg["target_team_id"]),
-                            int(msg["slot"]),
+                            g_tid,
+                            t_tid,
+                            slot,
                             None if matched is None else bool(matched),
                         )
                     elif action == "finalize_tiebreak":
@@ -199,18 +289,22 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
                     elif action == "reset_to_lobby":
                         game_instance.reset_to_lobby()
                     else:
-                        raise ValueError(f"Unknown host action: {action}")
+                        raise GameError("Unknown host action.")
                     await manager.broadcast_state()
-                except (ValueError, KeyError) as exc:
+                except GameError as exc:
                     await ws.send_json({"type": "error", "message": str(exc)})
+                except Exception:
+                    await ws.send_json({"type": "error", "message": "Invalid request."})
         except WebSocketDisconnect:
             manager.host_sockets.discard(ws)
 
     @app.websocket("/ws/player/{player_id}")
     async def ws_player(ws: WebSocket, player_id: str) -> None:
-        if player_id not in game_instance.players:
-            await ws.close(code=4404)
+        token = ws.query_params.get("token")
+        if not game_instance.verify_player_token(player_id, token):
+            await ws.close(code=1008)
             return
+
         await ws.accept()
         manager.player_sockets.setdefault(player_id, set()).add(ws)
         game_instance.set_connected(player_id, True)
@@ -219,21 +313,25 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
         try:
             while True:
                 msg = await ws.receive_json()
+                if not isinstance(msg, dict):
+                    await ws.send_json({"type": "error", "message": "Invalid request."})
+                    continue
                 action = msg.get("action")
                 try:
                     if action == "take_encryptor":
                         game_instance.take_encryptor(player_id)
                     elif action == "submit_hints":
-                        game_instance.submit_hints(player_id, msg.get("hints", []))
+                        game_instance.submit_hints(player_id, msg.get("hints"))
                     elif action == "update_draft":
-                        game_instance.update_vote_draft(
-                            player_id,
-                            int(msg["target_team_id"]),
-                            int(msg["slot"]),
-                            msg.get("digit"),
-                        )
+                        target_tid = _parse_int(msg.get("target_team_id"), "Invalid target team.")
+                        slot = _parse_int(msg.get("slot"), "Invalid code slot.")
+                        digit = msg.get("digit")
+                        if digit is not None and not isinstance(digit, str):
+                            raise GameError("Digit must be 1, 2, 3, or 4.")
+                        game_instance.update_vote_draft(player_id, target_tid, slot, digit)
                     elif action == "toggle_agree":
-                        game_instance.toggle_vote_agree(player_id, int(msg["target_team_id"]))
+                        target_tid = _parse_int(msg.get("target_team_id"), "Invalid target team.")
+                        game_instance.toggle_vote_agree(player_id, target_tid)
                     elif action == "update_notes":
                         game_instance.update_team_notes(player_id, msg.get("notes", ""))
                     elif action == "send_chat":
@@ -243,16 +341,19 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
                             msg.get("kind", "text"),
                         )
                     elif action == "submit_tiebreak_guess":
+                        target_tid = _parse_int(msg.get("target_team_id"), "Invalid target team.")
                         game_instance.submit_tiebreak_guess(
                             player_id,
-                            int(msg["target_team_id"]),
-                            msg.get("words", []),
+                            target_tid,
+                            msg.get("words"),
                         )
                     else:
-                        raise ValueError(f"Unknown player action: {action}")
+                        raise GameError("Unknown player action.")
                     await manager.broadcast_state()
-                except (ValueError, KeyError, TypeError) as exc:
+                except GameError as exc:
                     await ws.send_json({"type": "error", "message": str(exc)})
+                except Exception:
+                    await ws.send_json({"type": "error", "message": "Invalid request."})
         except WebSocketDisconnect:
             sockets = manager.player_sockets.get(player_id)
             if sockets:

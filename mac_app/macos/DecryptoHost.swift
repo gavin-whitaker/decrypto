@@ -1,5 +1,6 @@
 import Cocoa
 import WebKit
+import Darwin
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate {
     var window: NSWindow!
@@ -14,6 +15,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         setupMenu()
         setupWindow()
         waitForServerAndLoad()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        stopServer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -37,7 +42,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
     }
 
     @objc private func reloadPage() {
-        webView?.reload()
+        webView?.reloadFromOrigin()
     }
 
     private func setupWindow() {
@@ -48,11 +53,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
             backing: .buffered,
             defer: false
         )
-        window.title = "Decrypto Host"
+        window.title = "CIPHER//DROP Host"
         window.center()
         window.delegate = self
 
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         webView = WKWebView(frame: rect, configuration: config)
         webView.uiDelegate = self
         webView.autoresizingMask = [.width, .height]
@@ -135,6 +141,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         var env = ProcessInfo.processInfo.environment
         env["PYTHONPATH"] = appRoot
         env["DECRYPTO_PORT"] = port
+        env["DECRYPTO_PARENT_PID"] = String(getpid())
         proc.environment = env
 
         do {
@@ -149,13 +156,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
         }
     }
 
-    private func stopServer() {
-        for proc in [serverProcess, mdnsProcess] {
-            if let p = proc, p.isRunning {
-                p.terminate()
-                p.waitUntilExit()
+    private func killProcessTree(_ proc: Process?) {
+        guard let p = proc else { return }
+        let pid = p.processIdentifier
+        guard pid > 0 else { return }
+
+        if p.isRunning {
+            // Send SIGTERM to process and any child processes
+            _ = kill(pid, SIGTERM)
+            let pkillTerm = Process()
+            pkillTerm.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            pkillTerm.arguments = ["-TERM", "-P", String(pid)]
+            try? pkillTerm.run()
+            pkillTerm.waitUntilExit()
+
+            let deadline = Date().addingTimeInterval(0.8)
+            while p.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
             }
+
+            if p.isRunning {
+                let pkillKill = Process()
+                pkillKill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                pkillKill.arguments = ["-KILL", "-P", String(pid)]
+                try? pkillKill.run()
+                pkillKill.waitUntilExit()
+                _ = kill(pid, SIGKILL)
+            }
+            p.waitUntilExit()
         }
+    }
+
+    func stopServer() {
+        killProcessTree(serverProcess)
+        killProcessTree(mdnsProcess)
         serverProcess = nil
         mdnsProcess = nil
     }
@@ -168,14 +202,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
             for _ in 0..<40 {
                 if let data = try? Data(contentsOf: healthURL), !data.isEmpty {
                     DispatchQueue.main.async {
-                        self.webView.load(URLRequest(url: hostURL))
+                        var req = URLRequest(url: hostURL)
+                        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                        self.webView.load(req)
                     }
                     return
                 }
                 Thread.sleep(forTimeInterval: 0.15)
             }
             DispatchQueue.main.async {
-                self.webView.loadHTMLString("<html><body style='background:#0b0d1a;color:#fff;font-family:sans-serif;padding:40px'><h2>Server failed to start on port \(self.port).</h2><p>Check if another process is already using port \(self.port).</p></body></html>", baseURL: nil)
+                self.webView.loadHTMLString("<html><body style='background:#06070d;color:#e6ecff;font-family:sans-serif;padding:40px'><h2>Server failed to start on port \(self.port).</h2><p>Check if another process is already using port \(self.port).</p></body></html>", baseURL: nil)
             }
         }
     }
@@ -185,4 +221,21 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let delegate = AppDelegate()
 app.delegate = delegate
+
+// Ensure signals (SIGTERM/SIGINT) also clean up child processes
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+sigTermSource.setEventHandler {
+    delegate.stopServer()
+    exit(0)
+}
+sigTermSource.resume()
+let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+sigIntSource.setEventHandler {
+    delegate.stopServer()
+    exit(0)
+}
+sigIntSource.resume()
+
 app.run()
