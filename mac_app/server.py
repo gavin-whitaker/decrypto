@@ -120,11 +120,9 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
             if parent_pid is not None and not _parent_is_alive(parent_pid):
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
-            if game_instance.phase == "voting":
-                if game_instance.check_timer_expired():
-                    await manager.broadcast_state()
-                elif game_instance.vote_deadline is not None:
-                    await manager.broadcast_state()
+            # Clients count down locally from remaining_seconds; only push on expiry.
+            if game_instance.phase == "voting" and game_instance.check_timer_expired():
+                await manager.broadcast_state()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):

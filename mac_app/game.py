@@ -578,8 +578,6 @@ class DecryptoGame:
             target.current_hints = ["(skipped)", "(skipped)", "(skipped)"]
 
         for g_team in self.teams:
-            if self.round_num == 1 and g_team.id != target.id:
-                continue  # Round 1: only the active team decrypts its own code
             session = VoteSession(guessing_team_id=g_team.id, target_team_id=target.id)
             # NEVER auto-fill or auto-lock as correct if no connected eligible voters exist.
             self.vote_sessions[(g_team.id, target.id)] = session
@@ -713,13 +711,14 @@ class DecryptoGame:
             guess_digits = [d or "?" for d in session.draft]
             no_attempt = bool(session.no_attempt)
             correct = (not no_attempt) and session.is_valid_draft() and guess_digits == target.current_code
+            # Interceptions only score from round 2 onwards; round 1 attempts are practice.
+            practice = g_id != target.id and self.round_num == 1
             if not no_attempt:
                 if g_id == target.id:
                     if not correct:
                         guessing.miscommunications += 1
-                else:
-                    if correct:
-                        guessing.interceptions += 1
+                elif correct and not practice:
+                    guessing.interceptions += 1
             guesses_out.append(
                 {
                     "guessing_team_id": g_id,
@@ -728,6 +727,7 @@ class DecryptoGame:
                     "guess_digits": ["?", "?", "?"] if no_attempt else guess_digits,
                     "correct": correct,
                     "no_attempt": no_attempt,
+                    "practice": practice,
                     "is_own_team": g_id == target.id,
                 }
             )
@@ -1103,6 +1103,7 @@ class DecryptoGame:
                 "guess_digits": g_digits,
                 "correct": g["correct"],
                 "no_attempt": no_attempt,
+                "practice": bool(g.get("practice")),
                 "is_own_team": g.get("is_own_team", g["guessing_team_id"] == target.id),
                 "digit_matches": [
                     (not no_attempt) and i < len(code_digits) and i < len(g_digits) and g_digits[i] == code_digits[i]
@@ -1130,7 +1131,7 @@ class DecryptoGame:
                             "text": "Your team cracked it!" if own_guess["correct"] else "Miscommunication",
                             "positive": own_guess["correct"],
                         }
-                intercepted_by = [i for i in intercepts if i["correct"]]
+                intercepted_by = [i for i in intercepts if i["correct"] and not i["practice"]]
                 if intercepted_by:
                     names = ", ".join(i["guessing_team_name"] for i in intercepted_by)
                     personal = {
@@ -1146,6 +1147,16 @@ class DecryptoGame:
                             "kind": "no_attempt",
                             "text": f"No intercept attempt on {target.name}",
                             "positive": False,
+                        }
+                    elif mine["practice"]:
+                        personal = {
+                            "kind": "practice_hit" if mine["correct"] else "practice_miss",
+                            "text": (
+                                f"You cracked {target.name}'s code! (Round 1: no token)"
+                                if mine["correct"]
+                                else f"Missed {target.name}'s code (Round 1: no penalty)"
+                            ),
+                            "positive": mine["correct"],
                         }
                     else:
                         personal = {

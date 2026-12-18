@@ -27,6 +27,7 @@ function connectWS() {
     if (msg.type === "state") {
       hideError();
       state = msg.data;
+      syncTimer();
       render();
     }
   };
@@ -91,6 +92,50 @@ function phaseLabel() {
   return map[state.phase] || state.phase;
 }
 
+let timerDeadline = null;
+let timerPausedRemaining = null;
+
+function syncTimer() {
+  const t = state && state.timer;
+  if (!t || state.phase !== "voting" || !t.vote_seconds || t.remaining_seconds == null) {
+    timerDeadline = null;
+    timerPausedRemaining = null;
+  } else if (t.paused) {
+    timerDeadline = null;
+    timerPausedRemaining = t.remaining_seconds;
+  } else {
+    timerPausedRemaining = null;
+    timerDeadline = Date.now() + t.remaining_seconds * 1000;
+  }
+}
+
+function timerRemaining() {
+  if (timerPausedRemaining != null) return timerPausedRemaining;
+  if (timerDeadline == null) return null;
+  return Math.max(0, Math.ceil((timerDeadline - Date.now()) / 1000));
+}
+
+function timerRingHtml() {
+  const rem = timerRemaining();
+  if (rem == null) return "";
+  const total = (state && state.timer.vote_seconds) || 1;
+  const pct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)));
+  return `
+    <div class="ring" style="width:56px;height:56px;background:conic-gradient(var(--mag) 0 ${pct}%, #1a2036 ${pct}% 100%);box-shadow:0 0 16px rgba(255,60,172,.35)" title="${rem}s">
+      <div style="width:42px;height:42px;font-size:12px">${rem}s</div>
+    </div>`;
+}
+
+setInterval(() => {
+  const el = document.getElementById("hostTimerRing");
+  if (!el) return;
+  const html = timerRingHtml();
+  if (el.dataset.html !== html) {
+    el.dataset.html = html;
+    el.innerHTML = html;
+  }
+}, 250);
+
 function renderHeaderControls() {
   const el = document.getElementById("headerControls");
   if (state.phase === "lobby") {
@@ -103,13 +148,8 @@ function renderHeaderControls() {
 
   let timerHtml = "";
   if (state.phase === "voting" && state.timer.vote_seconds) {
-    const rem = state.timer.remaining_seconds ?? 0;
-    const total = state.timer.vote_seconds || 1;
-    const pct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)));
     timerHtml = `
-      <div class="ring" style="width:56px;height:56px;background:conic-gradient(var(--mag) 0 ${pct}%, #1a2036 ${pct}% 100%);box-shadow:0 0 16px rgba(255,60,172,.35)" title="${rem}s">
-        <div style="width:42px;height:42px;font-size:12px">${rem}s</div>
-      </div>
+      <span id="hostTimerRing">${timerRingHtml()}</span>
       <button class="btn btn-secondary btn-sm" onclick="send({action:'toggle_pause'})" ${state.timer.paused_by_disconnect ? "disabled" : ""}>
         ${state.timer.paused ? "Resume" : "Pause"}
       </button>
@@ -380,7 +420,7 @@ function renderPhaseBanner() {
       <div class="guess-block">
         <div class="row between">
           <strong>${escapeHtml(g.guessing_team_name)} (Intercept)</strong>
-          <span class="badge ${g.no_attempt ? "badge-amber" : (g.correct ? "badge-green" : "badge-red")}">${g.no_attempt ? "No Attempt" : (g.correct ? "Intercepted!" : "Missed")}</span>
+          <span class="badge ${g.no_attempt ? "badge-amber" : (g.correct ? "badge-green" : "badge-red")}">${g.no_attempt ? "No Attempt" : (g.correct ? (g.practice ? "Cracked · no token (R1)" : "Intercepted!") : "Missed")}</span>
         </div>
         ${g.no_attempt ? "" : renderDigitRow(g.guess_digits, g.digit_matches)}
       </div>

@@ -190,9 +190,7 @@ textarea {
   flex: 1;
 }
 
-.mobile-container #app > .card,
-.mobile-container #app > .result-banner,
-.mobile-container #app > .topbar {
+.anim-in {
   animation: fade 0.35s ease both;
 }
 
@@ -755,7 +753,6 @@ label.muted {
   border-bottom: 1px solid rgba(35, 43, 69, 0.6);
   font-family: var(--mono);
   font-size: 13px;
-  animation: slidein 0.4s both;
 }
 
 .player-row:last-child,

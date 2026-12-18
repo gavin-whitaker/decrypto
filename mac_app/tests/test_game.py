@@ -31,6 +31,10 @@ def lock_team_vote(game: DecryptoGame, voter_ids: list[str], target_team_id: int
         game.toggle_vote_agree(vid, target_team_id)
 
 
+def lock_intercept(game: DecryptoGame, guessing_team_id: int, target_team_id: int, code: list[str]) -> None:
+    lock_team_vote(game, game.eligible_voters(guessing_team_id, target_team_id), target_team_id, code)
+
+
 def _assert_no_leaks(game: DecryptoGame, players: tuple) -> None:
     """Verify no payload leaks any other player's id, any token, or opposing keywords."""
     all_tokens = [p.token for p in players]
@@ -196,9 +200,19 @@ def test_wavelength_consensus_resets_when_dial_moves():
     game.toggle_vote_agree(p2.id, 0)
     game.toggle_vote_agree(p3.id, 0)
     assert s0.locked is True
+    # Round 1: the opposing team must also guess this code before the reveal
+    assert (1, 0) in game.vote_sessions
+    assert game.phase == "voting"
+    lock_intercept(game, 1, 0, t0_code)
     assert game.phase == "turn_reveal"
     assert game.active_team_idx == 0
     assert game.teams[0].miscommunications == 0
+    assert game.teams[1].interceptions == 0  # round-1 interceptions never score
+    reveal_p5 = game.serialize_for_player(p5.id)["reveal"]
+    assert reveal_p5["intercepts"][0]["practice"] is True
+    assert reveal_p5["intercepts"][0]["correct"] is True
+    assert reveal_p5["personal"]["kind"] == "practice_hit"
+    assert game.serialize_for_player(p2.id)["reveal"]["personal"]["kind"] == "decrypt_hit"
     assert game.serialize_for_host()["teams"][1]["current_hints"] is None
 
     game.advance_next()
@@ -210,8 +224,11 @@ def test_wavelength_consensus_resets_when_dial_moves():
     for slot, d in enumerate(wrong_code):
         game.update_vote_draft(p5.id, 1, slot, d)
     game.toggle_vote_agree(p5.id, 1)
+    assert game.phase == "voting"
+    lock_intercept(game, 0, 1, game.teams[1].current_code)
 
     assert game.phase == "turn_reveal"
+    assert game.teams[0].interceptions == 0
     assert game.teams[0].miscommunications == 0
     assert game.teams[1].miscommunications == 1
 
@@ -287,6 +304,7 @@ def test_team_chat_isolation_and_encryptor_chat_during_opponent_turn():
     game.send_team_chat(p3.id, "Watching Team 0!")  # allowed during opponent's turn!
 
     lock_team_vote(game, [p2.id], 0, game.teams[0].current_code)
+    lock_intercept(game, 1, 0, game.teams[0].current_code)
     assert game.phase == "turn_reveal"
     assert game.encryptor_locked(p1.id) is False
     game.send_team_chat(p1.id, "Nice job!")
@@ -317,6 +335,7 @@ def test_sequential_clue_mode_order():
     _assert_no_leaks(game, (p1, p2, p3, p4))
 
     lock_team_vote(game, [p2.id], 0, game.teams[0].current_code)
+    lock_intercept(game, 1, 0, list(reversed(game.teams[0].current_code)))
     assert game.phase == "turn_reveal"
     reveal = game.serialize_for_player(p2.id)["reveal"]
     assert reveal["code"] == "".join(game.teams[0].current_code)
@@ -332,6 +351,7 @@ def test_sequential_clue_mode_order():
     assert game.phase == "voting"
     assert game.active_team_idx == 1
     lock_team_vote(game, [p4.id], 1, game.teams[1].current_code)
+    lock_intercept(game, 0, 1, list(reversed(game.teams[1].current_code)))
     assert game.phase == "turn_reveal"
     game.advance_next()
     assert game.round_num == 2
@@ -354,8 +374,10 @@ def test_no_reused_clues_and_length_limit():
     game.submit_hints(p1.id, ["Ocean", "Forest", "Rocket"])
     game.submit_hints(p3.id, ["Apple", "Banana", "Cherry"])
     lock_team_vote(game, [p2.id], 0, game.teams[0].current_code)
+    lock_intercept(game, 1, 0, game.teams[0].current_code)
     game.advance_next()
     lock_team_vote(game, [p4.id], 1, game.teams[1].current_code)
+    lock_intercept(game, 0, 1, game.teams[1].current_code)
     game.advance_next()
     assert game.round_num == 2
 
@@ -424,6 +446,7 @@ def test_disconnected_voter_pauses_and_no_penalty_on_force_or_kick():
     game.advance_next()
     assert game.phase == "voting"
     assert game.active_team_idx == 1
+    lock_intercept(game, 0, 1, game.teams[1].current_code)
     game.set_connected(p4.id, False)
     assert len(game.serialize_for_host()["waiting_for_players"]) == 1
     game.kick_player(p4.public_id)
@@ -448,6 +471,7 @@ def test_disconnected_voter_with_other_teammates_uses_connected_consensus():
 
     # p2 agrees, then p3 disconnects -> p2 is sole connected voter -> auto-locks immediately!
     t0_code = game.teams[0].current_code
+    lock_intercept(game, 1, 0, t0_code)
     for slot, d in enumerate(t0_code):
         game.update_vote_draft(p2.id, 0, slot, d)
     game.toggle_vote_agree(p2.id, 0)
@@ -467,9 +491,11 @@ def test_tiebreaker_hides_words_on_host_until_all_submitted_or_force_revealed():
     # Both teams miscommunicate on connected voters -> tiebreaker
     wrong0 = list(reversed(game.teams[0].current_code))
     lock_team_vote(game, [p2.id], 0, wrong0)
+    lock_intercept(game, 1, 0, wrong0)
     game.advance_next()
     wrong1 = list(reversed(game.teams[1].current_code))
     lock_team_vote(game, [p4.id], 1, wrong1)
+    lock_intercept(game, 0, 1, wrong1)
     game.advance_next()
 
     assert game.phase == "tiebreaker"
@@ -533,20 +559,19 @@ def test_full_4v4_interception_win_and_round_8_tiebreak():
         # Team 0 turn
         t0_voters = game.eligible_voters(0, 0)
         lock_team_vote(game, t0_voters, 0, game.teams[0].current_code)
-        if r >= 2:
-            t1_int = game.eligible_voters(1, 0)
-            lock_team_vote(game, t1_int, 0, list(reversed(game.teams[0].current_code)))
+        t1_int = game.eligible_voters(1, 0)
+        lock_team_vote(game, t1_int, 0, list(reversed(game.teams[0].current_code)))
         assert game.phase == "turn_reveal"
         game.advance_next()
 
         # Team 1 turn: Team 0 intercepts correctly in rounds 2 and 3
         t1_voters = game.eligible_voters(1, 1)
         lock_team_vote(game, t1_voters, 1, game.teams[1].current_code)
-        if r >= 2:
-            t0_int = game.eligible_voters(0, 1)
-            lock_team_vote(game, t0_int, 1, game.teams[1].current_code)
+        t0_int = game.eligible_voters(0, 1)
+        lock_team_vote(game, t0_int, 1, game.teams[1].current_code)
         assert game.phase == "turn_reveal"
         game.advance_next()
+        assert game.teams[0].interceptions == r - 1
 
     assert game.phase == "game_over"
     assert game.result["winners"] == [game.teams[0].name]
@@ -599,8 +624,7 @@ def test_2v2_miscommunication_loss():
         # Team 0 gets wrong code both rounds -> 2 miscommunications -> loses at end of Round 2
         wrong0 = list(reversed(game.teams[0].current_code))
         lock_team_vote(game, game.eligible_voters(0, 0), 0, wrong0)
-        if r >= 2:
-            lock_team_vote(game, game.eligible_voters(1, 0), 0, wrong0)
+        lock_team_vote(game, game.eligible_voters(1, 0), 0, wrong0)
         assert game.phase == "turn_reveal"
         # Mid-round game_over must remain False even after hitting 2 miscommunications!
         assert game.serialize_for_host()["status"]["game_over"] is False
@@ -608,8 +632,7 @@ def test_2v2_miscommunication_loss():
 
         # Team 1 decrypts correctly both rounds
         lock_team_vote(game, game.eligible_voters(1, 1), 1, game.teams[1].current_code)
-        if r >= 2:
-            lock_team_vote(game, game.eligible_voters(0, 1), 1, list(reversed(game.teams[1].current_code)))
+        lock_team_vote(game, game.eligible_voters(0, 1), 1, list(reversed(game.teams[1].current_code)))
         assert game.phase == "turn_reveal"
         game.advance_next()
 

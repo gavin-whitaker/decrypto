@@ -19,6 +19,14 @@ def _join(client: TestClient, name: str, player_id: str | None = None, token: st
     return client.post("/api/join", json=payload)
 
 
+def _lock_directly(game, guessing_team_id, target_team_id, code):
+    voters = game.eligible_voters(guessing_team_id, target_team_id)
+    for slot, d in enumerate(code):
+        game.update_vote_draft(voters[0], target_team_id, slot, d)
+    for vid in voters:
+        game.toggle_vote_agree(vid, target_team_id)
+
+
 def test_auth_impersonation_blocked_and_token_reconnect_works():
     words = [f"WORD{i}" for i in range(1, 33)]
     game = DecryptoGame(wordlist=words)
@@ -145,6 +153,7 @@ def test_full_round_invalid_slot_and_host_kick_over_websockets():
             assert "int()" not in err["message"]
 
             t0_code = game.teams[0].current_code
+            _lock_directly(game, 1, 0, t0_code)
             for slot, d in enumerate(t0_code):
                 ws2.send_json({"action": "update_draft", "target_team_id": 0, "slot": slot, "digit": d})
                 ws2.receive_json()
@@ -172,6 +181,7 @@ def test_full_round_invalid_slot_and_host_kick_over_websockets():
             assert player_state["active_team_idx"] == 1
 
             t1_code = game.teams[1].current_code
+            _lock_directly(game, 0, 1, t1_code)
             for slot, d in enumerate(t1_code):
                 ws4.send_json({"action": "update_draft", "target_team_id": 1, "slot": slot, "digit": d})
                 ws4.receive_json()

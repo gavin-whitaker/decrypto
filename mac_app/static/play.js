@@ -75,6 +75,7 @@ async function joinGame(name) {
   localStorage.setItem("decrypto_player_token", playerToken);
   localStorage.setItem("decrypto_player_name", playerName);
   state = data.state;
+  syncTimer();
   connectWS();
   render();
 }
@@ -103,6 +104,7 @@ function connectWS() {
         renderJoin();
         return;
       }
+      syncTimer();
       render();
     }
   };
@@ -208,11 +210,60 @@ function renderDigitRow(digits, matches) {
   }).join("")}</div>`;
 }
 
+let timerDeadline = null;
+let timerPausedRemaining = null;
+let lastPhaseKey = "";
+let lastPulsedRevealKey = "";
+
+function syncTimer() {
+  const t = state && state.timer;
+  if (!t || state.phase !== "voting" || !t.vote_seconds || t.remaining_seconds == null) {
+    timerDeadline = null;
+    timerPausedRemaining = null;
+    return;
+  }
+  if (t.paused) {
+    timerDeadline = null;
+    timerPausedRemaining = t.remaining_seconds;
+  } else {
+    timerPausedRemaining = null;
+    timerDeadline = Date.now() + t.remaining_seconds * 1000;
+  }
+}
+
+function timerRemaining() {
+  if (timerPausedRemaining != null) return timerPausedRemaining;
+  if (timerDeadline == null) return null;
+  return Math.max(0, Math.ceil((timerDeadline - Date.now()) / 1000));
+}
+
+function timerBadgeHtml() {
+  const rem = timerRemaining();
+  if (rem == null) return "";
+  const paused = timerPausedRemaining != null ? " ⏸" : "";
+  return `<span class="badge ${rem <= 10 ? "badge-red" : "badge-amber"}">⏱ ${rem}s${paused}</span>`;
+}
+
+function updateTimerDisplay() {
+  const el = document.getElementById("timerBadge");
+  if (!el) return;
+  const html = timerBadgeHtml();
+  if (el.dataset.html !== html) {
+    el.dataset.html = html;
+    el.innerHTML = html;
+  }
+}
+
+setInterval(updateTimerDisplay, 250);
+
 function renderPersonalBanner() {
   const personal = state.reveal && state.reveal.personal;
   if (!personal || state.phase !== "turn_reveal") return "";
   const tone = personal.positive ? "result-banner-good" : "result-banner-bad";
-  return `<div class="result-banner ${tone} result-pulse">${escapeHtml(personal.text)}</div>`;
+  const revealKey = `${state.round_num}:${state.active_team_idx}`;
+  const pulse = revealKey !== lastPulsedRevealKey ? "result-pulse" : "";
+  lastPulsedRevealKey = revealKey;
+  return `<div class="result-banner ${tone} ${pulse}">${escapeHtml(personal.text)}</div>`;
 }
 
 function renderPausedBanner() {
@@ -342,7 +393,7 @@ function renderRevealCard() {
       <div class="row between">
         <strong>${escapeHtml(g.guessing_team_name)} (Intercept)</strong>
         <span class="badge ${g.no_attempt ? "badge-amber" : (g.correct ? "badge-green" : "badge-red")}">
-          ${g.no_attempt ? "No Attempt" : (g.correct ? "Intercepted!" : "Missed")}
+          ${g.no_attempt ? "No Attempt" : (g.correct ? (g.practice ? "Cracked · no token (R1)" : "Intercepted!") : "Missed")}
         </span>
       </div>
       ${g.no_attempt ? "" : renderDigitRow(g.guess_digits, g.digit_matches)}
@@ -408,7 +459,7 @@ function renderVoteCards() {
           <h3 class="card-title" style="margin:0;color:${v.is_own_team ? "var(--cyan)" : "var(--mag)"}">
             ${v.is_own_team ? "Decrypt" : `Intercept ${escapeHtml(v.target_team_name)}`}
           </h3>
-          ${v.is_own_team ? `<span class="badge badge-blue">Own</span>` : `<span class="badge badge-red">Intercept</span>`}
+          ${v.is_own_team ? `<span class="badge badge-blue">Own</span>` : (state.round_num === 1 ? `<span class="badge badge-amber">Practice · R1</span>` : `<span class="badge badge-red">Intercept</span>`)}
         </div>
         ${slotsHtml}
         <div class="row" style="margin:10px 0">${statusLine}</div>
@@ -717,12 +768,9 @@ function renderGame() {
     return;
   }
 
-  let timerBadge = "";
-  if (state.phase === "voting" && state.timer.vote_seconds) {
-    const rem = state.timer.remaining_seconds ?? 0;
-    const paused = state.timer.paused ? " ⏸" : "";
-    timerBadge = `<span class="badge ${rem <= 10 ? "badge-red" : "badge-amber"}">⏱ ${rem}s${paused}</span>`;
-  }
+  const phaseKey = `${state.phase}:${state.round_num}:${state.active_team_idx}`;
+  const phaseChanged = phaseKey !== lastPhaseKey;
+  lastPhaseKey = phaseKey;
 
   const wordsHtml = myTeam ? `
     <div class="card team-card team-accent-${myTeam.id}">
@@ -739,6 +787,7 @@ function renderGame() {
   ` : "";
 
   const teamColor = myTeam ? `var(--team-${myTeam.id})` : "var(--cyan)";
+  const scrollY = window.scrollY;
   document.getElementById("app").innerHTML = `
     <div class="phone-top topbar mobile-top" style="border-bottom:1px solid rgba(34,230,255,.15);margin-bottom:0;width:calc(100% + 32px);margin-left:-16px;margin-right:-16px;box-sizing:border-box">
       <div>
@@ -747,16 +796,17 @@ function renderGame() {
       </div>
       <div class="row">
         ${myTeam ? `<span style="color:${teamColor};font-family:var(--disp);letter-spacing:1px">${escapeHtml(myTeam.name)}</span>` : ""}
-        ${timerBadge}
+        <span id="timerBadge">${timerBadgeHtml()}</span>
       </div>
     </div>
     ${renderPersonalBanner()}
     ${renderPausedBanner()}
     ${wordsHtml}
-    <div id="phaseCardWrap">${renderPhaseCard(p, myTeam)}</div>
+    <div id="phaseCardWrap" class="${phaseChanged ? "anim-in" : ""}">${renderPhaseCard(p, myTeam)}</div>
     ${state.phase === "game_over" ? "" : renderTeamChatCard(myTeam)}
     ${state.phase === "game_over" || state.phase === "tiebreaker" ? "" : renderHistoryAndNotes(myTeam)}
   `;
+  if (!phaseChanged) window.scrollTo(0, scrollY);
   scrollChatToBottom();
 }
 
@@ -796,6 +846,7 @@ if (playerId && playerToken) {
         localStorage.setItem("decrypto_player_id", playerId);
         localStorage.setItem("decrypto_player_token", playerToken);
         state = data.state;
+        syncTimer();
         connectWS();
       } else {
         clearCredentials();
