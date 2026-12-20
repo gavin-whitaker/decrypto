@@ -575,10 +575,8 @@ function renderPhaseCard(p, myTeam) {
     return `
       <div class="card">
         <h3 class="card-title">Waiting for Clues</h3>
-        <div class="muted" style="margin-bottom:10px;text-transform:none">Encryptor: <strong>${escapeHtml(encName)}</strong></div>
-        ${!myTeam.hints_submitted
-          ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'take_encryptor'})">Take Over as Encryptor</button>`
-          : `<span class="badge badge-green">Your team's clues are ready!</span>`}
+        <div class="muted" style="margin-bottom:10px;text-transform:none"><strong>${escapeHtml(encName)}</strong> is writing your team's clues.</div>
+        ${myTeam.hints_submitted ? `<span class="badge badge-green">Your team's clues are ready!</span>` : ""}
       </div>
     `;
   }
@@ -796,6 +794,17 @@ function scrollChatToBottom() {
   if (feed) feed.scrollTop = feed.scrollHeight;
 }
 
+function reconnectIfNeeded() {
+  if (document.visibilityState !== "visible") return;
+  if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    connectWS();
+  }
+}
+
+document.addEventListener("visibilitychange", reconnectIfNeeded);
+window.addEventListener("pageshow", reconnectIfNeeded);
+window.addEventListener("online", reconnectIfNeeded);
+
 if (playerId && playerToken) {
   fetch("/api/join", {
     method: "POST",
@@ -806,7 +815,12 @@ if (playerId && playerToken) {
       token: playerToken,
     }),
   })
-    .then((r) => (r.ok ? r.json() : null))
+    .then(async (r) => {
+      if (r.ok) return r.json();
+      const err = await r.json().catch(() => ({}));
+      if (err.detail) showError(err.detail);
+      return null;
+    })
     .then((data) => {
       if (data) {
         playerId = data.player_id;

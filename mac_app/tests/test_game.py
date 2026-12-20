@@ -395,7 +395,7 @@ def test_duplicate_names_and_token_reconnect():
     game, (p1, p2, p3, p4) = make_game_with_4_players()
 
     # Duplicate name (case-insensitive, trimmed) rejected
-    with pytest.raises(GameError, match="already taken"):
+    with pytest.raises(GameError, match="in use by a connected player"):
         game.join_player("  alice ")
 
     # Calling join_player with victim's id and NO token creates a new player (if name distinct)
@@ -416,6 +416,49 @@ def test_duplicate_names_and_token_reconnect():
     assert reconnected.id == p1.id
     assert game.serialize_for_player(p1.id)["player"]["is_encryptor"] is True
     assert game.serialize_for_player(p1.id)["my_team"]["my_code"] == code_before
+
+
+def test_only_host_sets_code_giver_before_clues():
+    game, (p1, p2, p3, p4) = make_game_with_4_players()
+    game.start_game()
+    assert game.teams[0].encryptor_id == p1.id
+    assert not hasattr(game, "take_encryptor")
+
+    game.set_encryptor(p2.public_id)
+    assert game.teams[0].encryptor_id == p2.id
+    host_team0 = next(t for t in game.serialize_for_host()["teams"] if t["id"] == 0)
+    assert [m["is_encryptor"] for m in host_team0["players"]] == [False, True]
+    assert game.serialize_for_player(p2.id)["player"]["is_encryptor"] is True
+    assert game.serialize_for_player(p1.id)["my_team"].get("my_code") is None
+
+    game.submit_hints(p2.id, ["a", "b", "c"])
+    with pytest.raises(GameError, match="already submitted"):
+        game.set_encryptor(p1.public_id)
+
+
+def test_offline_player_reclaims_seat_by_name_mid_game():
+    game, (p1, p2, p3, p4) = make_game_with_4_players()
+    game.start_game()
+    old_token = p2.token
+    code_team = game.teams[0].current_code
+
+    # Bob's phone drops and comes back without saved credentials
+    game.set_connected(p2.id, False)
+    back = game.join_player(" bob ")
+    assert back.id == p2.id
+    assert back.team_id == 0
+    assert back.token != old_token
+    assert game.players[p2.id].connected is True
+    assert game.verify_player_token(p2.id, old_token) is False
+    assert game.serialize_for_player(p2.id)["my_team"]["words"] == game.teams[0].words
+    assert game.teams[0].current_code == code_team
+
+    # A connected player's seat can never be taken by name
+    with pytest.raises(GameError, match="in use by a connected player"):
+        game.join_player("Carol")
+    # Unknown names are still refused mid-game
+    with pytest.raises(GameError, match="already in progress"):
+        game.join_player("Mallory")
 
 
 def test_disconnected_voter_pauses_and_no_penalty_on_force_or_kick():

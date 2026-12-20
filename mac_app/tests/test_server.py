@@ -42,7 +42,7 @@ def test_auth_impersonation_blocked_and_token_reconnect_works():
     # Duplicate name refused over HTTP
     dup = _join(client, "  ALICE ")
     assert dup.status_code == 400
-    assert "taken" in dup.json()["detail"].lower()
+    assert "in use" in dup.json()["detail"].lower()
 
     with client.websocket_connect("/ws/host") as host_ws:
         host_ws.receive_json()

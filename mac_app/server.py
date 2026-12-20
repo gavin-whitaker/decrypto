@@ -253,6 +253,11 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
                             raise GameError("Invalid player.")
                         kicked_pid = game_instance.kick_player(pid)
                         await manager.disconnect_player(kicked_pid)
+                    elif action == "set_encryptor":
+                        pid = msg.get("player_id")
+                        if not isinstance(pid, str) or not pid:
+                            raise GameError("Invalid player.")
+                        game_instance.set_encryptor(pid)
                     elif action == "kick_disconnected":
                         disconnected = [p.public_id for p in list(game_instance.players.values()) if not p.connected]
                         for pub_id in disconnected:
@@ -316,9 +321,7 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
                     continue
                 action = msg.get("action")
                 try:
-                    if action == "take_encryptor":
-                        game_instance.take_encryptor(player_id)
-                    elif action == "submit_hints":
+                    if action == "submit_hints":
                         game_instance.submit_hints(player_id, msg.get("hints"))
                     elif action == "update_draft":
                         target_tid = _parse_int(msg.get("target_team_id"), "Invalid target team.")

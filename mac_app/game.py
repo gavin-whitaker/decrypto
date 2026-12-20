@@ -165,16 +165,20 @@ class DecryptoGame:
                 player.name = clean_name
                 self.set_connected(player.id, True)
                 return player
-            # Unmatched token: never attach to existing player!
-            if self.phase != "lobby":
-                raise GameError("Game already in progress. Ask the host to reset to lobby.")
-            # Fall through to create a fresh player in lobby
+        # A player who lost their saved credentials (other browser, cleared storage)
+        # may reclaim their own seat by name, but only while that seat is offline.
+        # The token is rotated so the old device can no longer connect.
+        key = clean_name.casefold()
+        same_name = next((p for p in self.players.values() if p.name.strip().casefold() == key), None)
+        if same_name is not None:
+            if same_name.connected:
+                raise GameError("That name is in use by a connected player. If that's you, wait a few seconds and try again.")
+            same_name.token = secrets.token_urlsafe(32)
+            self.set_connected(same_name.id, True)
+            return same_name
 
         if self.phase != "lobby":
-            raise GameError("Game already in progress. Ask the host to reset to lobby.")
-
-        if self._name_in_use(clean_name):
-            raise GameError("That name is already taken. Pick another name.")
+            raise GameError("Game already in progress. Rejoin with the exact name you used before.")
 
         pid = str(uuid.uuid4())
         player = Player(
@@ -399,18 +403,17 @@ class DecryptoGame:
             team.current_hints = None
             team.turn_revealed = False
 
-    def take_encryptor(self, player_id: str) -> None:
+    def set_encryptor(self, player_identifier: str) -> None:
+        """Host-only: make this player their team's code giver for the current round."""
         if self.phase != "giving_hints":
-            raise GameError("Encryptor can only be changed before clues are submitted.")
-        player = self.players.get(player_id)
+            raise GameError("The code giver can only be changed while clues are being written.")
+        player = self._resolve_player(player_identifier)
         if not player or player.team_id is None:
             raise GameError("Player is not on a team.")
         team = self.teams[player.team_id]
-        if self.clue_mode == "sequential" and team.id != self.active_team_idx:
-            raise GameError("It is not your team's turn to give clues.")
         if team.current_hints is not None:
-            raise GameError("Your team has already submitted clues for this round.")
-        team.encryptor_id = player_id
+            raise GameError("That team has already submitted clues this round.")
+        team.encryptor_id = player.id
 
     def _used_clues_for_team(self, team: Team) -> set[str]:
         used: set[str] = set()
@@ -1280,6 +1283,7 @@ class DecryptoGame:
                     "display_index": idx + 1,
                     "name": p.name,
                     "connected": p.connected,
+                    "is_encryptor": p.id == t.encryptor_id,
                 }
                 for idx, p in enumerate(self.team_players(t.id))
             ]
@@ -1386,6 +1390,7 @@ class DecryptoGame:
                             "display_index": idx + 1,
                             "name": p.name,
                             "connected": p.connected,
+                            "is_encryptor": p.id == t.encryptor_id,
                         }
                         for idx, p in enumerate(self.team_players(t.id))
                     ],

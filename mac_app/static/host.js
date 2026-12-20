@@ -578,8 +578,14 @@ function renderDashboard() {
       </div>
     `).join("");
 
+    const canSetEncryptor = state.phase === "giving_hints" && !t.hints_submitted;
     const rosterBlock = (t.players || []).map((p) => {
       const canKick = betweenRounds || !p.connected;
+      const encryptorCtl = p.is_encryptor
+        ? `<span class="badge badge-blue" style="padding:2px 8px;font-size:10px">Code giver</span>`
+        : (canSetEncryptor
+          ? `<button class="btn btn-secondary btn-sm" style="min-height:28px;padding:4px 10px;font-size:11px" onclick="send({action:'set_encryptor', player_id:'${escapeHtml(p.public_id)}'})">Make code giver</button>`
+          : "");
       return `
         <div class="row between" style="margin-top:6px;font-family:var(--mono);font-size:12px">
           <div class="row">
@@ -587,7 +593,10 @@ function renderDashboard() {
             <span>${escapeHtml(p.name)}</span>
             ${p.connected ? "" : `<span class="badge badge-amber" style="padding:2px 8px;font-size:10px">Offline</span>`}
           </div>
+          <div class="row">
+          ${encryptorCtl}
           ${canKick ? `<button class="btn btn-secondary btn-sm" style="min-height:28px;padding:4px 10px;font-size:11px" onclick="send({action:'kick_player', player_id:'${escapeHtml(p.public_id)}'})">Kick</button>` : ""}
+          </div>
         </div>
       `;
     }).join("");
