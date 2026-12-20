@@ -9,7 +9,8 @@ async function fetchInfo() {
     joinInfo = await res.json();
     const primary = joinInfo.mdns_url || joinInfo.join_url;
     document.getElementById("joinUrlLine").textContent =
-      `Join on Wi-Fi: ${primary}  (or ${joinInfo.join_url})`;
+      `Join: ${primary}`;
+    render();
   } catch (e) {
     document.getElementById("joinUrlLine").textContent = "Server running on port 8765";
   }
@@ -139,10 +140,7 @@ setInterval(() => {
 function renderHeaderControls() {
   const el = document.getElementById("headerControls");
   if (state.phase === "lobby") {
-    const discBtn = state.lobby && state.lobby.disconnected_count > 0
-      ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'kick_disconnected'})">Clear Offline (${state.lobby.disconnected_count})</button>`
-      : "";
-    el.innerHTML = `<span class="live-dot">LIVE</span><span class="badge badge-blue">Lobby Setup</span>${discBtn}`;
+    el.innerHTML = "";
     return;
   }
 
@@ -171,9 +169,7 @@ function renderHeaderControls() {
   }
 
   el.innerHTML = `
-    <span class="live-dot">LIVE</span>
     <span class="badge badge-blue">R${state.round_num} · ${phaseLabel()}</span>
-    <span class="badge badge-amber">${state.clue_mode === "simultaneous" ? "Official" : "House: Turn-by-turn"}</span>
     ${timerHtml}
     ${advanceBtn}
     <button class="btn btn-red btn-sm" onclick="openResetModal()">New Game</button>
@@ -228,18 +224,18 @@ function renderLobby() {
   app.innerHTML = `
     <div class="grid-2" style="margin-bottom:16px">
       <div class="join-hero">
-        <div class="label-caps" style="margin-bottom:12px;color:var(--lime)">▸ Scan or type on phone</div>
+        <div class="label-caps" style="margin-bottom:12px">Scan to join</div>
         <div class="pair-box">
           <div class="qr-box"><img src="/api/qr.svg" alt="Join QR Code"></div>
           <div class="join-link-big">${escapeHtml(displayUrl)}</div>
-          <div class="muted" style="margin-top:8px;text-transform:none;letter-spacing:0.4px">IP fallback: ${escapeHtml(fallbackIp)} · ${totalPlayers} joined</div>
+          ${fallbackIp && fallbackIp !== displayUrl ? `<div class="muted" style="margin-top:8px;text-transform:none;letter-spacing:0.4px">or ${escapeHtml(fallbackIp)}</div>` : ""}
+          <div class="muted" style="margin-top:4px;text-transform:none;letter-spacing:0.4px">${totalPlayers} joined</div>
         </div>
       </div>
 
       <div class="card connect-card" style="margin-bottom:0;text-align:left">
         <div class="row between" style="margin-bottom:10px">
           <h3 class="card-title">Game Setup</h3>
-          <span class="badge badge-blue">2 Teams · 2–4 / team</span>
         </div>
         <div class="grid-2" style="gap:10px;margin-bottom:10px">
           <div>
@@ -288,7 +284,7 @@ function renderLobby() {
       <div class="row between" style="margin-bottom:8px">
         <h3 class="card-title">Unassigned Players</h3>
         ${state.lobby && state.lobby.disconnected_count > 0
-          ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'kick_disconnected'})">Remove Offline</button>`
+          ? `<button class="btn btn-secondary btn-sm" onclick="send({action:'kick_disconnected'})">Remove Offline (${state.lobby.disconnected_count})</button>`
           : ""}
       </div>
       ${unassignedHtml}
@@ -315,7 +311,7 @@ function renderPlayerAssignRow(player, currentTeamId) {
       </div>
       <div class="row">
         ${buttons}
-        <button class="btn btn-red btn-sm" title="Kick player" onclick="send({action:'kick_player', player_id:'${pubId}'})">Kick</button>
+        <button class="btn btn-secondary btn-sm" title="Remove player" onclick="send({action:'kick_player', player_id:'${pubId}'})">Kick</button>
       </div>
     </div>
   `;
@@ -380,21 +376,20 @@ function renderPhaseBanner() {
   if (state.phase === "giving_hints") {
     return `<div class="card phase-banner">
       <strong>${state.clue_mode === "simultaneous" ? "Both Encryptors are writing clues..." : `${escapeHtml(active.name || "Team")}'s code giver is writing...`}</strong>
-      <div class="muted" style="text-transform:none">${state.clue_mode === "simultaneous" ? "Official rules: clues stay hidden until both teams submit." : `${active.encryptor_name ? escapeHtml(active.encryptor_name) : "Encryptor"} · House rule (turn by turn)`}</div>
+      <div class="muted" style="text-transform:none">${state.clue_mode === "simultaneous" ? "Clues stay hidden until both teams submit." : `${active.encryptor_name ? escapeHtml(active.encryptor_name) : "Encryptor"} is writing.`}</div>
     </div>`;
   }
   if (state.phase === "voting") {
     const hints = (state.teams[state.active_team_idx] && state.teams[state.active_team_idx].current_hints) || [];
     return `<div class="card transmit">
       <div class="row between" style="margin-bottom:10px">
-        <span class="label-caps"><b style="color:var(--mag)">Transmission</b> · ${escapeHtml(active.name || "Team")}</span>
-        <span class="muted" style="text-transform:none">Simultaneous hidden voting (speed-up over rulebook Steps 5–6)</span>
+        <span class="label-caps">${escapeHtml(active.name || "Team")}'s clues</span>
       </div>
       <div class="grid-teams" style="grid-template-columns:repeat(3,1fr);gap:12px">
         ${[0, 1, 2].map((i) => `
           <div style="border:1px solid var(--line);background:var(--inset);border-radius:8px;padding:10px 12px;font-family:var(--mono);text-align:left">
-            <small style="color:var(--dim);font-size:11px;letter-spacing:2px">PKT ${i + 1}</small>
-            <b style="display:block;font-size:18px;color:var(--txt);margin-top:2px;font-weight:600"><span style="color:var(--lime)">&gt; </span>${escapeHtml(hints[i] || "····")}</b>
+            <small style="color:var(--dim);font-size:11px;letter-spacing:2px">Clue ${i + 1}</small>
+            <b style="display:block;font-size:18px;color:var(--txt);margin-top:2px;font-weight:600">${escapeHtml(hints[i] || "····")}</b>
           </div>
         `).join("")}
       </div>
@@ -580,7 +575,7 @@ function renderDashboard() {
             <span>${escapeHtml(p.name)}</span>
             ${p.connected ? "" : `<span class="badge badge-amber" style="padding:2px 8px;font-size:10px">Offline</span>`}
           </div>
-          ${canKick ? `<button class="btn btn-red btn-sm" style="min-height:28px;padding:4px 10px;font-size:11px" onclick="send({action:'kick_player', player_id:'${escapeHtml(p.public_id)}'})">Kick</button>` : ""}
+          ${canKick ? `<button class="btn btn-secondary btn-sm" style="min-height:28px;padding:4px 10px;font-size:11px" onclick="send({action:'kick_player', player_id:'${escapeHtml(p.public_id)}'})">Kick</button>` : ""}
         </div>
       `;
     }).join("");
@@ -659,7 +654,7 @@ function renderDashboard() {
     ${showBoard ? `
       <div class="card">
         <div class="row between" style="margin-bottom:12px">
-          <h3 class="card-title" style="margin:0">Public Clue Board</h3>
+          <h3 class="card-title" style="margin:0">Clue Board</h3>
           <div class="tabs">${tabs}</div>
         </div>
         <div class="grid-4" style="margin-bottom:14px">${numberBoard}</div>

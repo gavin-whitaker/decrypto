@@ -95,23 +95,7 @@ body {
   min-height: 100vh;
   font-family: var(--ui);
   color: var(--txt);
-  background:
-    radial-gradient(900px 500px at 80% -10%, rgba(255, 60, 172, 0.16), transparent 60%),
-    radial-gradient(800px 500px at 10% 110%, rgba(34, 230, 255, 0.14), transparent 60%),
-    var(--bg);
-}
-
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 40;
-  background: repeating-linear-gradient(
-    0deg,
-    rgba(255, 255, 255, 0.025) 0 1px,
-    transparent 1px 3px
-  );
+  background: var(--bg);
 }
 
 img {
@@ -131,11 +115,7 @@ textarea {
 }
 
 .screen-grid {
-  background:
-    linear-gradient(rgba(34, 230, 255, 0.05) 1px, transparent 1px) 0 0 / 100% 32px,
-    linear-gradient(90deg, rgba(34, 230, 255, 0.05) 1px, transparent 1px) 0 0 / 32px 100%,
-    radial-gradient(700px 400px at 50% 0%, rgba(34, 230, 255, 0.1), transparent 70%),
-    var(--screen);
+  background: var(--screen);
 }
 
 /* ---------- layout shells ---------- */

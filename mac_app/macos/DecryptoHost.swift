@@ -53,7 +53,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
             backing: .buffered,
             defer: false
         )
-        window.title = "CIPHER//DROP Host"
+        window.title = "Decrypto Host"
         window.center()
         window.delegate = self
 
