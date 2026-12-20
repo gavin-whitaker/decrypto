@@ -126,7 +126,7 @@ textarea {
   max-width: 1280px;
   margin: 0 auto;
   padding: 16px 20px 22px;
-  min-height: 100vh;
+  min-height: calc(100vh / var(--host-zoom, 1));
 }
 
 .mobile-container,

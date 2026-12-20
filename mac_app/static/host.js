@@ -3,6 +3,18 @@ let state = null;
 let joinInfo = { join_url: "", mdns_url: "" };
 let activeHistoryTeam = 0;
 
+const HOST_LAYOUT_WIDTH = 1320;
+
+function fitHostToScreen() {
+  const zoom = Math.min(2.5, Math.max(1, window.innerWidth / HOST_LAYOUT_WIDTH));
+  const container = document.querySelector(".container");
+  if (container) container.style.zoom = zoom;
+  document.documentElement.style.setProperty("--host-zoom", zoom);
+}
+
+window.addEventListener("resize", fitHostToScreen);
+fitHostToScreen();
+
 async function fetchInfo() {
   try {
     const res = await fetch("/api/info");
