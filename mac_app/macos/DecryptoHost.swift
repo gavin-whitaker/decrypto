@@ -7,9 +7,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
     var webView: WKWebView!
     var serverProcess: Process?
     var mdnsProcess: Process?
+    var stayAwakeActivity: NSObjectProtocol?
     let port = "8765"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        stayAwakeActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleDisplaySleepDisabled, .idleSystemSleepDisabled],
+            reason: "Hosting a Decrypto game"
+        )
         startServer()
         startMDNS()
         setupMenu()
@@ -22,6 +27,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let activity = stayAwakeActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+        }
         stopServer()
     }
 
