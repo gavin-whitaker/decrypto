@@ -178,6 +178,7 @@ function phaseLabel() {
     giving_hints: "Writing Clues",
     voting: `Guessing ${state.active_team_name || ""}`,
     turn_reveal: `${state.active_team_name || ""} Reveal`,
+    round_standings: "Standings",
     tiebreaker: "Tiebreaker",
     game_over: "Game Over",
   };
@@ -235,6 +236,7 @@ function autoAdvanceText() {
   if (autoAdvanceDeadline == null) return "";
   const secs = Math.max(0, Math.ceil((autoAdvanceDeadline - Date.now()) / 1000));
   if (state.phase === "tiebreaker") return `Final result in ${secs}s`;
+  if (state.phase === "round_standings") return `Round ${state.round_num + 1} starts in ${secs}s`;
   return `${state.has_more_teams_in_round ? "Next team" : "Continuing"} in ${secs}s`;
 }
 
@@ -408,6 +410,41 @@ function renderRevealCard() {
       <div class="muted" id="autoAdvance" style="margin-top:14px;text-align:center;text-transform:none">${autoAdvanceText()}</div>
     </div>
   `;
+}
+
+function renderStandingsCard(myTeam) {
+  const st = state.status || {};
+  const rows = state.teams.map((t) => `
+    <div class="standings-row ${t.id === myTeam.id ? "mine" : ""}">
+      <strong style="color:var(--team-${t.id})">${escapeHtml(t.name)}</strong>
+      <span>Intercepts <b>${t.interceptions}/${st.win_interceptions ?? 2}</b></span>
+      <span>Misses <b>${t.miscommunications}/${st.lose_miscommunications ?? 2}</b></span>
+    </div>
+  `).join("");
+  return `
+    <div class="card">
+      <h3 class="card-title">After round ${state.round_num}</h3>
+      ${rows}
+      <div class="muted" id="autoAdvance" style="margin-top:14px;text-align:center;text-transform:none">${autoAdvanceText()}</div>
+    </div>
+  `;
+}
+
+function clueBoardHtml(team) {
+  return [1, 2, 3, 4].map((n) => {
+    const chips = [];
+    team.history.forEach((r) => {
+      r.code.split("").forEach((d, i) => {
+        if (d === String(n) && r.hints[i]) chips.push(r.hints[i]);
+      });
+    });
+    return `
+      <div class="word-box team-accent-${team.id}">
+        <div class="word-num">#${n}</div>
+        <div style="margin-top:4px">${chips.length ? chips.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("") : `<span class="muted">—</span>`}</div>
+      </div>
+    `;
+  }).join("");
 }
 
 function renderVoteCards() {
@@ -607,6 +644,7 @@ function renderPhaseCard(p, myTeam) {
   }
 
   if (state.phase === "turn_reveal") return renderRevealCard();
+  if (state.phase === "round_standings") return renderStandingsCard(myTeam);
   return "";
 }
 
@@ -677,20 +715,7 @@ function renderHistoryAndNotes(myTeam) {
     </button>
   `).join("");
 
-  const numberBoard = [1, 2, 3, 4].map((n) => {
-    const chips = [];
-    selTeam.history.forEach((r) => {
-      r.code.split("").forEach((d, i) => {
-        if (d === String(n) && r.hints[i]) chips.push(r.hints[i]);
-      });
-    });
-    return `
-      <div class="word-box team-accent-${selTeam.id}">
-        <div class="word-num">#${n}</div>
-        <div style="margin-top:4px">${chips.length ? chips.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("") : `<span class="muted">—</span>`}</div>
-      </div>
-    `;
-  }).join("");
+  const numberBoard = clueBoardHtml(selTeam);
 
   const locked = state.player && state.player.encryptor_locked;
   const personalVal = localStorage.getItem("decrypto_personal_notes") || "";
@@ -754,7 +779,17 @@ function renderGame() {
   const phaseChanged = phaseKey !== lastPhaseKey;
   lastPhaseKey = phaseKey;
 
-  const wordsHtml = myTeam ? `
+  const interceptTarget = myTeam && state.phase === "voting" && state.active_team_idx !== myTeam.id
+    ? state.teams.find((t) => t.id === state.active_team_idx)
+    : null;
+  const wordsHtml = interceptTarget ? `
+    <div class="card team-card team-accent-${interceptTarget.id}">
+      <div class="label-caps" style="margin-bottom:8px;text-align:left">${escapeHtml(interceptTarget.name)}'s past clues</div>
+      ${interceptTarget.history.length
+        ? `<div class="grid-4">${clueBoardHtml(interceptTarget)}</div>`
+        : `<div class="muted" style="text-transform:none">No past clues yet. This is their first set.</div>`}
+    </div>
+  ` : myTeam ? `
     <div class="card team-card team-accent-${myTeam.id}">
       <div class="label-caps" style="margin-bottom:8px;text-align:left">Your keywords</div>
       <div class="grid-4" style="grid-template-columns:1fr 1fr;gap:5px">

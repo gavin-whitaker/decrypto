@@ -14,7 +14,7 @@ from typing import Any
 DEFAULT_TEAM_NAMES = ["Cyan Team", "Coral Team"]
 VALID_DIGITS = ("1", "2", "3", "4")
 MAX_ROUNDS = 8
-AUTO_ADVANCE_SECONDS = 5
+AUTO_ADVANCE_SECONDS = 10
 MAX_CLUE_LENGTH = 40
 RECOMMENDED_MAX_TEAM_SIZE = 4
 MIN_TEAM_PLAYERS = 2
@@ -120,7 +120,7 @@ class DecryptoGame:
     def __init__(self, wordlist: list[str] | None = None, rng: random.Random | None = None) -> None:
         self.wordlist = wordlist if wordlist is not None else load_wordlist()
         self.rng = rng or random.Random()
-        self.phase: str = "lobby"  # lobby | giving_hints | voting | turn_reveal | tiebreaker | game_over
+        self.phase: str = "lobby"  # lobby | giving_hints | voting | turn_reveal | round_standings | tiebreaker | game_over
         self.round_num: int = 0
         self.active_team_idx: int = 0
         self.num_teams: int = 2
@@ -780,7 +780,7 @@ class DecryptoGame:
         if current < self.auto_advance_at:
             return False
         self.auto_advance_at = None
-        if self.phase == "turn_reveal":
+        if self.phase in ("turn_reveal", "round_standings"):
             self.advance_next()
             return True
         if self.phase == "tiebreaker" and self._tiebreak_words_visible_to_host():
@@ -789,6 +789,10 @@ class DecryptoGame:
         return False
 
     def advance_next(self) -> None:
+        if self.phase == "round_standings":
+            self.auto_advance_at = None
+            self._start_next_round()
+            return
         if self.phase != "turn_reveal":
             raise GameError("Can only advance after the active team's code is revealed.")
         self.auto_advance_at = None
@@ -911,7 +915,12 @@ class DecryptoGame:
         threshold_hit = bool(winners or losers)
 
         if not threshold_hit and not round_cap_hit:
-            self._start_next_round()
+            self.phase = "round_standings"
+            self.vote_deadline = None
+            self.paused_remaining = None
+            self.paused_by_disconnect = False
+            self.vote_sessions.clear()
+            self.auto_advance_at = time.time() + AUTO_ADVANCE_SECONDS
             return
 
         clean_winners = [t for t in winners if t not in losers]
@@ -1123,7 +1132,7 @@ class DecryptoGame:
         return None
 
     def _active_team_payload(self) -> dict[str, Any] | None:
-        if self.phase in ("lobby", "tiebreaker", "game_over") or not self.teams:
+        if self.phase in ("lobby", "round_standings", "tiebreaker", "game_over") or not self.teams:
             return None
         team = self.teams[self.active_team_idx]
         encryptor_name = self.players[team.encryptor_id].name if team.encryptor_id in self.players else None
@@ -1387,7 +1396,7 @@ class DecryptoGame:
             "round_num": self.round_num,
             "clue_mode": self.clue_mode,
             "active_team_idx": self.active_team_idx,
-            "active_team_name": self.teams[self.active_team_idx].name if self.teams and self.phase not in ("lobby", "tiebreaker", "game_over") else None,
+            "active_team_name": self.teams[self.active_team_idx].name if self.teams and self.phase not in ("lobby", "round_standings", "tiebreaker", "game_over") else None,
             "active_team": self._active_team_payload(),
             "has_more_teams_in_round": (self.active_team_idx + 1 < len(self.teams)) if self.phase == "turn_reveal" else False,
             "num_teams": self.num_teams,
@@ -1478,7 +1487,7 @@ class DecryptoGame:
 
         # In sequential mode, only reveal my_code to Encryptor once their team's turn begins
         show_my_code = False
-        if my_team and is_encryptor and self.phase not in ("lobby", "tiebreaker", "game_over"):
+        if my_team and is_encryptor and self.phase not in ("lobby", "round_standings", "tiebreaker", "game_over"):
             if self.clue_mode == "simultaneous":
                 show_my_code = True
             else:
@@ -1499,7 +1508,7 @@ class DecryptoGame:
             "round_num": self.round_num,
             "clue_mode": self.clue_mode,
             "active_team_idx": self.active_team_idx,
-            "active_team_name": self.teams[self.active_team_idx].name if self.teams and self.phase not in ("lobby", "tiebreaker", "game_over") else None,
+            "active_team_name": self.teams[self.active_team_idx].name if self.teams and self.phase not in ("lobby", "round_standings", "tiebreaker", "game_over") else None,
             "active_team": self._active_team_payload(),
             "has_more_teams_in_round": (self.active_team_idx + 1 < len(self.teams)) if self.phase == "turn_reveal" else False,
             "timer": self._timer_payload(),

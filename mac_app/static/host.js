@@ -139,6 +139,7 @@ function autoAdvanceText() {
   if (autoAdvanceDeadline == null) return "";
   const secs = Math.max(0, Math.ceil((autoAdvanceDeadline - Date.now()) / 1000));
   if (state.phase === "tiebreaker") return `Final result in ${secs}s`;
+  if (state.phase === "round_standings") return `Round ${state.round_num + 1} starts in ${secs}s`;
   return `${state.has_more_teams_in_round ? "Next team" : "Continuing"} in ${secs}s`;
 }
 
@@ -163,6 +164,7 @@ function phaseLabel() {
     giving_hints: state.clue_mode === "sequential" ? `${active} writing clues` : "Writing clues",
     voting: `Guessing ${active}'s code`,
     turn_reveal: `${active}'s code revealed`,
+    round_standings: "Standings",
     tiebreaker: "Tiebreaker",
     game_over: "Game over",
   };
@@ -418,6 +420,23 @@ function renderStage() {
       </div>`;
   }
 
+  if (state.phase === "round_standings") {
+    const winTarget = state.status.win_interceptions || 2;
+    const loseTarget = state.status.lose_miscommunications || 2;
+    const rows = state.teams.map((t) => `
+      <div class="tv-standing" style="--team-color:${teamColor(t.id)}">
+        <span class="tv-guess-name"><i></i>${escapeHtml(t.name)}</span>
+        <span>Intercepts <b>${t.interceptions}/${winTarget}</b></span>
+        <span>Misses <b>${t.miscommunications}/${loseTarget}</b></span>
+      </div>`).join("");
+    return `
+      <div class="tv-panel tv-stage-panel tv-center">
+        <div class="tv-big">After round ${state.round_num}</div>
+        <div class="tv-standings">${rows}</div>
+        <div class="tv-countdown" id="tvAutoAdvance">${escapeHtml(autoAdvanceText())}</div>
+      </div>`;
+  }
+
   if (state.phase === "tiebreaker" && state.tiebreak) {
     const tb = state.tiebreak;
     const revealed = Boolean(tb.all_submitted || tb.revealed);
@@ -454,7 +473,7 @@ function renderTeamPanel(t) {
   const winTarget = state.status.win_interceptions || 2;
   const loseTarget = state.status.lose_miscommunications || 2;
   const canSetEncryptor = state.phase === "giving_hints" && !t.hints_submitted;
-  const betweenTurns = state.phase === "turn_reveal" || state.phase === "tiebreaker";
+  const betweenTurns = ["turn_reveal", "round_standings", "tiebreaker"].includes(state.phase);
 
   const roster = (t.players || []).map((p) => {
     const pid = escapeHtml(p.public_id);
