@@ -10,20 +10,18 @@
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;900&family=JetBrains+Mono:wght@400;600;800&family=Inter:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
-  <div class="container screen-grid">
-    <div class="hud topbar">
-      <div class="brand">
-        <div>
-          <h1 class="title">Decrypto</h1>
-          <div class="muted" id="joinUrlLine">Starting local Wi-Fi server...</div>
-        </div>
+<body class="tv-body">
+  <div class="tv-stage" id="tvStage">
+    <header class="tv-header">
+      <div class="tv-brand">
+        <h1>Decrypto</h1>
+        <div id="joinUrlLine">Starting local Wi-Fi server...</div>
       </div>
-      <div class="row" id="headerControls"></div>
-    </div>
-
-    <div id="errorBox" class="error-banner" style="display:none"></div>
-    <div id="app"></div>
+      <div class="tv-phase" id="tvPhase"></div>
+      <div class="tv-controls" id="headerControls"></div>
+    </header>
+    <div id="errorBox" class="error-banner tv-error" style="display:none"></div>
+    <main id="app" class="tv-main"></main>
   </div>
 
   <div id="confirmModal" class="modal-backdrop" style="display:none">

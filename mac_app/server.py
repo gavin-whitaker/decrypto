@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import io
 import os
 import signal
@@ -116,13 +117,18 @@ def create_app(game: DecryptoGame | None = None) -> FastAPI:
 
     async def timer_loop() -> None:
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.25)
             if parent_pid is not None and not _parent_is_alive(parent_pid):
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
             # Clients count down locally from remaining_seconds; only push on expiry.
-            if game_instance.phase == "voting" and game_instance.check_timer_expired():
-                await manager.broadcast_state()
+            try:
+                if game_instance.phase == "voting" and game_instance.check_timer_expired():
+                    await manager.broadcast_state()
+                elif game_instance.check_auto_advance():
+                    await manager.broadcast_state()
+            except Exception:
+                logging.getLogger(__name__).exception("timer loop tick failed")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):

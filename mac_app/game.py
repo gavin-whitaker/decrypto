@@ -14,6 +14,7 @@ from typing import Any
 DEFAULT_TEAM_NAMES = ["Cyan Team", "Coral Team"]
 VALID_DIGITS = ("1", "2", "3", "4")
 MAX_ROUNDS = 8
+AUTO_ADVANCE_SECONDS = 5
 MAX_CLUE_LENGTH = 40
 RECOMMENDED_MAX_TEAM_SIZE = 4
 MIN_TEAM_PLAYERS = 2
@@ -36,6 +37,38 @@ def load_wordlist(wordlist_path: Path | None = None) -> list[str]:
 
 def _norm_word(value: str) -> str:
     return " ".join(value.strip().lower().split())
+
+
+def _within_one_edit(a: str, b: str) -> bool:
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = j = edits = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+            continue
+        edits += 1
+        if edits > 1:
+            return False
+        if len(a) == len(b):
+            i += 1
+        j += 1
+    return edits + (len(b) - j) <= 1
+
+
+def _tiebreak_word_matches(guess: str, target: str) -> bool:
+    """Forgiving keyword match so tiebreakers can be scored without a judge:
+    ignores case, spacing, punctuation, a plural "s", and one typo in longer words."""
+    g = "".join(ch for ch in _norm_word(guess) if ch.isalnum())
+    t = "".join(ch for ch in _norm_word(target) if ch.isalnum())
+    if not g or not t:
+        return False
+    if g == t or g.rstrip("s") == t.rstrip("s"):
+        return True
+    return min(len(g), len(t)) >= 5 and _within_one_edit(g, t)
 
 
 @dataclass
@@ -99,6 +132,7 @@ class DecryptoGame:
         self.vote_deadline: float | None = None
         self.paused_remaining: float | None = None
         self.paused_by_disconnect: bool = False
+        self.auto_advance_at: float | None = None
         self.players: dict[str, Player] = {}
         self.teams: list[Team] = []
         self.vote_sessions: dict[tuple[int, int], VoteSession] = {}
@@ -371,6 +405,7 @@ class DecryptoGame:
 
     def reset_to_lobby(self) -> None:
         self.phase = "lobby"
+        self.auto_advance_at = None
         self.round_num = 0
         self.active_team_idx = 0
         self.vote_deadline = None
@@ -696,9 +731,11 @@ class DecryptoGame:
             return
         if self.phase == "tiebreaker" and self.tiebreak:
             self.tiebreak["revealed"] = True
+            self.auto_advance_at = time.time() + AUTO_ADVANCE_SECONDS
 
     def _resolve_active_turn(self) -> None:
         self.phase = "turn_reveal"
+        self.auto_advance_at = time.time() + AUTO_ADVANCE_SECONDS
         self.vote_deadline = None
         self.paused_remaining = None
         self.paused_by_disconnect = False
@@ -748,9 +785,26 @@ class DecryptoGame:
             }
         )
 
+    def check_auto_advance(self, now: float | None = None) -> bool:
+        """Move past a reveal (or a fully submitted tiebreaker) once its countdown ends."""
+        if self.auto_advance_at is None:
+            return False
+        current = time.time() if now is None else now
+        if current < self.auto_advance_at:
+            return False
+        self.auto_advance_at = None
+        if self.phase == "turn_reveal":
+            self.advance_next()
+            return True
+        if self.phase == "tiebreaker" and self._tiebreak_words_visible_to_host():
+            self.finalize_tiebreak()
+            return True
+        return False
+
     def advance_next(self) -> None:
         if self.phase != "turn_reveal":
             raise GameError("Can only advance after the active team's code is revealed.")
+        self.auto_advance_at = None
         if self.active_team_idx + 1 < len(self.teams):
             next_idx = self.active_team_idx + 1
             if self.clue_mode == "sequential":
@@ -930,7 +984,7 @@ class DecryptoGame:
             raise GameError("Enter all 4 secret words.")
 
         target = self.teams[target_team_id]
-        auto = [_norm_word(cleaned[i]) == _norm_word(target.words[i]) for i in range(4)]
+        auto = [_tiebreak_word_matches(cleaned[i], target.words[i]) for i in range(4)]
         entry["words"] = cleaned
         entry["submitted"] = True
         entry["auto_matches"] = auto
@@ -938,6 +992,8 @@ class DecryptoGame:
         entry["final_matches"] = list(auto)
         entry["correct_count"] = sum(1 for m in auto if m)
         self.tiebreak["all_submitted"] = all(g["submitted"] for g in self.tiebreak["guesses"].values())
+        if self.tiebreak["all_submitted"]:
+            self.auto_advance_at = time.time() + AUTO_ADVANCE_SECONDS
 
     def set_tiebreak_override(self, guessing_team_id: int, target_team_id: int, slot: int, matched: bool | None) -> None:
         if self.phase != "tiebreaker" or not self.tiebreak:
@@ -963,6 +1019,7 @@ class DecryptoGame:
             raise GameError("Not in tiebreaker phase.")
         if not self._tiebreak_words_visible_to_host():
             raise GameError("Wait until every tied team has submitted their guesses.")
+        self.auto_advance_at = None
 
         totals: dict[int, int] = {tid: 0 for tid in self.tiebreak["tied_team_ids"]}
         for entry in self.tiebreak["guesses"].values():
@@ -1039,9 +1096,13 @@ class DecryptoGame:
                 remaining = int(round(self.paused_remaining))
             elif self.vote_deadline is not None:
                 remaining = max(0, int(round(self.vote_deadline - time.time())))
+        auto_in = None
+        if self.auto_advance_at is not None:
+            auto_in = max(0, int(round(self.auto_advance_at - time.time())))
         return {
             "vote_seconds": self.vote_seconds,
             "remaining_seconds": remaining,
+            "auto_advance_in": auto_in,
             "paused": self.paused_remaining is not None or self.paused_by_disconnect,
             "paused_by_disconnect": self.paused_by_disconnect,
         }

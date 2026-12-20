@@ -198,7 +198,11 @@ let timerPausedRemaining = null;
 let lastPhaseKey = "";
 let lastPulsedRevealKey = "";
 
+let autoAdvanceDeadline = null;
+
 function syncTimer() {
+  const auto = state && state.timer ? state.timer.auto_advance_in : null;
+  autoAdvanceDeadline = auto == null ? null : Date.now() + auto * 1000;
   const t = state && state.timer;
   if (!t || state.phase !== "voting" || !t.vote_seconds || t.remaining_seconds == null) {
     timerDeadline = null;
@@ -227,7 +231,19 @@ function timerBadgeHtml() {
   return `<span class="badge ${rem <= 10 ? "badge-red" : "badge-amber"}">⏱ ${rem}s${paused}</span>`;
 }
 
+function autoAdvanceText() {
+  if (autoAdvanceDeadline == null) return "";
+  const secs = Math.max(0, Math.ceil((autoAdvanceDeadline - Date.now()) / 1000));
+  if (state.phase === "tiebreaker") return `Final result in ${secs}s`;
+  return `${state.has_more_teams_in_round ? "Next team" : "Continuing"} in ${secs}s`;
+}
+
 function updateTimerDisplay() {
+  const auto = document.getElementById("autoAdvance");
+  if (auto) {
+    const text = autoAdvanceText();
+    if (auto.textContent !== text) auto.textContent = text;
+  }
   const el = document.getElementById("timerBadge");
   if (!el) return;
   const html = timerBadgeHtml();
@@ -389,7 +405,7 @@ function renderRevealCard() {
       <div class="muted" style="margin:10px 0;text-transform:none">${(reveal.hints || []).map(escapeHtml).join(" · ")}</div>
       ${own}
       <div style="margin-top:10px">${intercepts}</div>
-      <div class="muted" style="margin-top:14px;text-align:center;text-transform:none">Waiting for host to continue...</div>
+      <div class="muted" id="autoAdvance" style="margin-top:14px;text-align:center;text-transform:none">${autoAdvanceText()}</div>
     </div>
   `;
 }

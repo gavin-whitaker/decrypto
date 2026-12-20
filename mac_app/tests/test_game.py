@@ -682,3 +682,58 @@ def test_2v2_miscommunication_loss():
     assert game.phase == "game_over"
     assert game.result["winners"] == [game.teams[1].name]
     assert game.result["losers"] == [game.teams[0].name]
+
+
+def test_reveal_auto_advances_to_next_team_then_next_round():
+    game, (p1, p2, p3, p4) = make_game_with_4_players()
+    game.start_game()
+    game.submit_hints(p1.id, ["a", "b", "c"])
+    game.submit_hints(p3.id, ["d", "e", "f"])
+    game.force_reveal_round()
+    assert game.phase == "turn_reveal"
+    assert game.serialize_for_player(p2.id)["timer"]["auto_advance_in"] == 5
+
+    now = time.time()
+    assert game.check_auto_advance(now=now + 4) is False
+    assert game.phase == "turn_reveal"
+    assert game.check_auto_advance(now=now + 6) is True
+    assert game.phase == "voting" and game.active_team_idx == 1
+    assert game.auto_advance_at is None
+
+    game.force_reveal_round()
+    assert game.check_auto_advance(now=time.time() + 6) is True
+    assert game.round_num == 2 and game.phase == "giving_hints"
+
+
+def test_tiebreak_forgiving_match_and_auto_finalize():
+    from mac_app.game import _tiebreak_word_matches
+
+    assert _tiebreak_word_matches("  Rockets ", "rocket")
+    assert _tiebreak_word_matches("Opertion", "OPERATION")
+    assert _tiebreak_word_matches("ice-cream", "Ice Cream")
+    assert not _tiebreak_word_matches("cat", "car")
+    assert not _tiebreak_word_matches("music", "place")
+
+    game, (p1, p2, p3, p4) = make_game_with_4_players()
+    game.configure_lobby(win_interceptions=1, lose_miscommunications=1)
+    game.start_game()
+    game.submit_hints(p1.id, ["a1", "b1", "c1"])
+    game.submit_hints(p3.id, ["d1", "e1", "f1"])
+    wrong0 = list(reversed(game.teams[0].current_code))
+    lock_team_vote(game, [p2.id], 0, wrong0)
+    lock_intercept(game, 1, 0, wrong0)
+    game.advance_next()
+    wrong1 = list(reversed(game.teams[1].current_code))
+    lock_team_vote(game, [p4.id], 1, wrong1)
+    lock_intercept(game, 0, 1, wrong1)
+    game.advance_next()
+    assert game.phase == "tiebreaker"
+
+    t1 = game.teams[1].words
+    game.submit_tiebreak_guess(p1.id, 1, [t1[0].lower() + "s", t1[1], "nope", "nada"])
+    assert game.auto_advance_at is None
+    game.submit_tiebreak_guess(p3.id, 0, ["x", "y", "z", "w"])
+    assert game.auto_advance_at is not None
+    assert game.check_auto_advance(now=time.time() + 6) is True
+    assert game.phase == "game_over"
+    assert game.result["winners"] == [game.teams[0].name]
