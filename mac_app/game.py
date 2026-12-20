@@ -305,11 +305,7 @@ class DecryptoGame:
     def randomize_teams(self) -> None:
         if self.phase != "lobby":
             raise GameError("Teams are locked once the game starts.")
-        # Only assign connected players; leave disconnected unassigned
-        pids = [p.id for p in self.players.values() if p.connected]
-        for p in self.players.values():
-            if not p.connected:
-                p.team_id = None
+        pids = list(self.players)
         self.rng.shuffle(pids)
         for idx, pid in enumerate(pids):
             self.players[pid].team_id = idx % self.num_teams
@@ -376,11 +372,6 @@ class DecryptoGame:
         if len(self.teams) != 2:
             raise GameError("Decrypto is played with 2 teams.")
 
-        # Drop disconnected players from teams before checking minimums
-        for p in self.players.values():
-            if not p.connected:
-                p.team_id = None
-
         for t in self.teams:
             if len(self.connected_team_players(t.id)) < MIN_TEAM_PLAYERS:
                 raise GameError("Each team needs at least 2 players to start.")
@@ -414,10 +405,6 @@ class DecryptoGame:
         self.vote_sessions.clear()
         self.result = None
         self.tiebreak = None
-        # Drop disconnected players from teams for rematch readiness
-        for p in self.players.values():
-            if not p.connected:
-                p.team_id = None
         self._rebuild_lobby_teams()
 
     def _start_next_round(self) -> None:

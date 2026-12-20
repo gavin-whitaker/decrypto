@@ -146,13 +146,13 @@ def test_start_game_requires_at_least_two_connected_players_per_team():
     assert game.phase == "giving_hints"
 
 
-def test_rematch_drops_disconnected_players_and_rechecks_minimum():
+def test_rematch_keeps_disconnected_players_but_rechecks_minimum():
     game, (p1, p2, p3, p4) = make_game_with_4_players()
     game.start_game()
     game.set_connected(p4.id, False)
     game.reset_to_lobby()
 
-    assert game.players[p4.id].team_id is None
+    assert game.players[p4.id].team_id == 1
     assert game.serialize_for_host()["lobby"]["can_start"] is False
     with pytest.raises(GameError, match="at least 2 players"):
         game.start_game()
@@ -434,6 +434,25 @@ def test_only_host_sets_code_giver_before_clues():
     game.submit_hints(p2.id, ["a", "b", "c"])
     with pytest.raises(GameError, match="already submitted"):
         game.set_encryptor(p1.public_id)
+
+
+def test_offline_players_keep_their_team_through_start_and_rematch():
+    game, (p1, p2, p3, p4) = make_game_with_4_players()
+    extra = game.join_player("Eve")
+    game.assign_player_team(extra.id, 0)
+    game.set_connected(extra.id, False)
+    game.start_game()
+    assert game.players[extra.id].team_id == 0
+    assert game.teams[0].encryptor_id != extra.id
+
+    game.set_connected(extra.id, True)
+    assert game.serialize_for_player(extra.id)["my_team"]["words"] == game.teams[0].words
+
+    game.set_connected(extra.id, False)
+    game.reset_to_lobby()
+    assert game.players[extra.id].team_id == 0
+    game.randomize_teams()
+    assert game.players[extra.id].team_id is not None
 
 
 def test_offline_player_reclaims_seat_by_name_mid_game():
